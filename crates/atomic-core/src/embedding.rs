@@ -2042,6 +2042,43 @@ async fn process_pipeline_jobs_batch<F>(
     }
 }
 
+/// Produces the current settings map for a pipeline drain; `None` falls
+/// back to the data database's settings tables.
+pub type SettingsResolver = Arc<
+    dyn Fn() -> futures::future::BoxFuture<'static, Option<HashMap<String, String>>> + Send + Sync,
+>;
+
+/// Where a pipeline drain gets the settings — provider config included —
+/// that each claimed run is processed with.
+///
+/// A drain outlives the call that started it: it keeps claiming same-storage
+/// work enqueued while it runs (see `process_queued_pipeline_jobs_inner`).
+/// Settings captured when it spawned can therefore be applied to work
+/// enqueued *after* a live provider rotation, which [`Live`] prevents.
+///
+/// [`Live`]: PipelineSettings::Live
+#[derive(Clone)]
+pub enum PipelineSettings {
+    /// Read the data database's settings tables for every run.
+    Storage,
+    /// One snapshot for the whole drain — for callers whose settings are
+    /// already scoped to a bounded unit of work (one chat turn).
+    Fixed(HashMap<String, String>),
+    /// Re-resolved before every claimed run, so a provider rotated while
+    /// the drain runs applies to the next run it claims.
+    Live(SettingsResolver),
+}
+
+impl PipelineSettings {
+    async fn resolve(&self) -> Option<HashMap<String, String>> {
+        match self {
+            PipelineSettings::Storage => None,
+            PipelineSettings::Fixed(settings) => Some(settings.clone()),
+            PipelineSettings::Live(resolver) => resolver().await,
+        }
+    }
+}
+
 /// Process due embedding/tagging jobs from the unified DB-backed queue.
 pub async fn process_queued_pipeline_jobs<F>(
     storage: StorageBackend,
@@ -2051,20 +2088,21 @@ pub async fn process_queued_pipeline_jobs<F>(
 where
     F: Fn(EmbeddingEvent) + Send + Sync + Clone + 'static,
 {
-    process_queued_pipeline_jobs_inner(storage, on_event, None, canvas_cache).await
+    process_queued_pipeline_jobs_inner(storage, on_event, PipelineSettings::Storage, canvas_cache)
+        .await
 }
 
 /// Process due embedding/tagging jobs using externally-provided settings.
 pub async fn process_queued_pipeline_jobs_with_settings<F>(
     storage: StorageBackend,
     on_event: F,
-    settings_map: HashMap<String, String>,
+    settings: PipelineSettings,
     canvas_cache: Option<CanvasCache>,
 ) -> Result<i32, String>
 where
     F: Fn(EmbeddingEvent) + Send + Sync + Clone + 'static,
 {
-    process_queued_pipeline_jobs_inner(storage, on_event, Some(settings_map), canvas_cache).await
+    process_queued_pipeline_jobs_inner(storage, on_event, settings, canvas_cache).await
 }
 
 /// One drain cycle's worth of claimed work.
@@ -2158,7 +2196,7 @@ async fn run_claimed<F>(
 async fn process_queued_pipeline_jobs_inner<F>(
     storage: StorageBackend,
     on_event: F,
-    external_settings: Option<HashMap<String, String>>,
+    settings: PipelineSettings,
     canvas_cache: Option<CanvasCache>,
 ) -> Result<i32, String>
 where
@@ -2190,8 +2228,8 @@ where
                 let _permit = permit;
                 let mut run = first;
                 loop {
-                    run_claimed(run, &storage, &on_event, &external_settings, &canvas_cache)
-                        .await;
+                    let run_settings = settings.resolve().await;
+                    run_claimed(run, &storage, &on_event, &run_settings, &canvas_cache).await;
 
                     // Drain before releasing the permit: same-storage work
                     // enqueued while this worker ran is waiting in the
@@ -2219,14 +2257,9 @@ where
                 loop {
                     match claim_due_batches(&storage).await {
                         Ok(run) if run.total > 0 => {
-                            run_claimed(
-                                run,
-                                &storage,
-                                &on_event,
-                                &external_settings,
-                                &canvas_cache,
-                            )
-                            .await;
+                            let run_settings = settings.resolve().await;
+                            run_claimed(run, &storage, &on_event, &run_settings, &canvas_cache)
+                                .await;
                         }
                         _ => break,
                     }

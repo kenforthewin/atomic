@@ -229,6 +229,99 @@ async fn update_provider_config_switches_live_sqlite() {
     );
 }
 
+/// A pipeline drain outlives the call that started it — after its first
+/// run it keeps claiming same-storage work enqueued meanwhile — so it must
+/// resolve provider config per run, not once at spawn. Deterministic
+/// construction: mock A holds tagging responses so the drain is provably
+/// mid-run; a second atom is enqueued with inline execution off (so only
+/// that running drain can claim it); then the provider rotates to B. The
+/// second atom's embedding must go to B. With a spawn-time snapshot it goes
+/// to A — the race behind flaky BYOK-rotation tests under PgBouncer, where
+/// the extra latency kept drains alive long enough to lose it.
+#[tokio::test]
+async fn running_drain_picks_up_rotated_provider_sqlite() {
+    let dir = tempfile::TempDir::new().expect("create tempdir");
+    let core = AtomicCore::open_or_create(dir.path().join("drain_rotation.db"))
+        .expect("open sqlite test db");
+    seed_dead_provider_settings(&core).await;
+    core.configure_autotag_targets(&["Topics".to_string()], &[])
+        .await
+        .expect("configure autotag targets");
+
+    let mock_a = MockAiServer::start().await;
+    let mock_b = MockAiServer::start().await;
+    mock_a.set_chat_delay(Some(std::time::Duration::from_secs(2)));
+    core.update_provider_config(mock_openrouter_config(&mock_a));
+
+    // Start a drain and wait until it is parked in atom 1's tagging call.
+    let (cb, _rx) = event_collector();
+    core.create_atom(
+        CreateAtomRequest {
+            content: "first atom starts the drain".to_string(),
+            ..Default::default()
+        },
+        cb,
+    )
+    .await
+    .expect("create first atom");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while mock_a.chat_request_count() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "drain never reached tagging"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let a_embeds = mock_a.embedding_request_count();
+
+    // Enqueue without starting a drain of its own: only the running drain's
+    // continuation can claim this job.
+    core.set_inline_pipeline(false);
+    let (cb, _rx) = event_collector();
+    let second = core
+        .create_atom(
+            CreateAtomRequest {
+                content: "second atom is claimed by the running drain".to_string(),
+                ..Default::default()
+            },
+            cb,
+        )
+        .await
+        .expect("create second atom")
+        .expect("second atom inserted");
+    core.set_inline_pipeline(true);
+
+    core.update_provider_config(mock_openrouter_config(&mock_b));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let atom = core
+            .get_atom(&second.atom.id)
+            .await
+            .expect("read second atom")
+            .expect("second atom exists");
+        if atom.atom.embedding_status == "complete" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the running drain never processed the second atom (status {})",
+            atom.atom.embedding_status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert!(
+        mock_b.embedding_request_count() >= 1,
+        "work claimed after the rotation must use the rotated provider"
+    );
+    assert_eq!(
+        mock_a.embedding_request_count(),
+        a_embeds,
+        "the pre-rotation provider must not embed post-rotation work"
+    );
+}
+
 /// Model selection is provider config: in explicit mode the per-task
 /// `wiki_model`/`chat_model` settings keys are pinned to the config's
 /// `llm_model` (`ProviderConfig::apply_to_settings`), so a settings write

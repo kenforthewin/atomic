@@ -1462,7 +1462,7 @@ async fn enqueue_and_process_pipeline(
             crate::embedding::process_queued_pipeline_jobs_with_settings(
                 deps.storage.clone(),
                 callback,
-                settings,
+                crate::embedding::PipelineSettings::Fixed(settings),
                 deps.canvas_cache.clone(),
             )
             .await?;
