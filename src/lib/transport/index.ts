@@ -1,8 +1,8 @@
-import type { Transport, HttpTransportConfig } from './types';
+import type { Transport, HttpTransportConfig, InvokeOptions } from './types';
 import { HttpTransport } from './http';
 import { useUIStore } from '../../stores/ui';
 import { syncSharedConfig, clearSharedConfig } from '../mobile/shared-config';
-export type { Transport, HttpTransportConfig };
+export type { Transport, HttpTransportConfig, InvokeOptions };
 
 let activeTransport: Transport | null = null;
 let localServerConfig: HttpTransportConfig | null = null;
