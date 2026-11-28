@@ -80,18 +80,20 @@
 //!
 //! The dispatch path's cache discipline (DISP-3, scaling doc #2) hangs off
 //! the same signals. Dispatch resolves never renew the cache's serving TTL,
-//! and the entries a dispatch miss faults in start on the cache's short
-//! background TTL — so a scan that finds nothing leaves the tenant to drain
-//! from the cache by the next sweep, and the periodic full scan cannot pin
-//! the fleet resident no matter how the scan interval compares to the idle
-//! TTL. What DOES keep a tenant resident is evidence it isn't idle, promoted
-//! via [`AccountCache::touch`] at two points: a poll that finds live ledger
-//! state (pending rows, due or backed off — either way the hint keeps the
-//! fast path faulting the handle every tick, so eviction would reclaim
-//! nothing), and a claim that actually executed. A tenant with steady — or
-//! deferred, waiting out a provider backoff — background work therefore
-//! stays resident on one entry instead of being evicted and rebuilt once
-//! per TTL mid-workload.
+//! and the entries a dispatch miss faults in start as background faults — a
+//! poll that finds nothing (or fails) releases its fault on the spot
+//! ([`AccountCache::release_background_fault`]), with the cache's short
+//! background TTL as the backstop. So the periodic full scan cannot pin the
+//! fleet resident no matter how the scan interval compares to the idle TTL,
+//! and its peak connection footprint is bounded by [`SCAN_CONCURRENCY`]
+//! rather than by fleet size. What DOES keep a tenant resident is evidence
+//! it isn't idle, promoted via [`AccountCache::touch`] at two points: a
+//! poll that finds live ledger state (pending rows, due or backed off —
+//! either way the hint keeps the fast path faulting the handle every tick,
+//! so eviction would reclaim nothing), and a claim that actually executed.
+//! A tenant with steady — or deferred, waiting out a provider backoff —
+//! background work therefore stays resident on one entry instead of being
+//! evicted and rebuilt once per TTL mid-workload.
 //!
 //! # What is deliberately NOT here: streaming chat
 //!
@@ -180,7 +182,9 @@ pub const PROVIDER_BACKOFF_REASON: &str = "provider-backoff";
 /// behind it — into the tens of seconds as the active fleet grows. A bounded
 /// `buffer_unordered` lets healthy tenants make progress while a few wedged
 /// databases time out in parallel, without unleashing an unbounded fan-out of
-/// pool acquisitions against the shared cluster.
+/// pool acquisitions against the shared cluster. Because empty polls release
+/// their cache faults as they finish, this is also the full scan's footprint
+/// bound: at most this many scan-faulted tenant pools are open at once.
 ///
 /// TODO(dispatch): promote to a `serve` CLI flag once load testing pins the
 /// right ceiling against the per-pod cache/pool budget (DISP-2).
@@ -204,9 +208,9 @@ pub struct DispatcherConfig {
     /// doesn't consume the interval (it retries next tick).
     ///
     /// Tunable independently of the account cache's idle TTL, in either
-    /// direction: tenants a scan faults in only to find no work evict on
-    /// the cache's short background TTL
-    /// (`AccountCacheConfig::background_idle_ttl`), so tightening this
+    /// direction: tenants a scan faults in only to find no work are
+    /// released as their polls complete
+    /// (`AccountCache::release_background_fault`), so tightening this
     /// interval raises scan query load and rebuild churn but can never pin
     /// the fleet resident.
     pub slow_scan_interval: Duration,
@@ -1034,7 +1038,10 @@ impl Dispatcher {
     ) -> CandidatePoll {
         // Bounded per tenant: one wedged or unreachable tenant database must
         // not head-of-line-block every other tenant's dispatch. Timeout and
-        // error both skip the tenant for this tick with its hint retained.
+        // error both skip the tenant for this tick with its hint retained —
+        // and release whatever the attempt faulted in: a failed poll is no
+        // evidence of work, and holding a pool open against a cluster that
+        // may be the very thing failing only deepens the hole.
         let poll = match tokio::time::timeout(
             self.config.tenant_poll_timeout,
             self.poll_tenant(&account_id),
@@ -1048,6 +1055,7 @@ impl Dispatcher {
                     error = %e,
                     "[dispatcher] tenant poll failed; skipping this tick"
                 );
+                self.cache.release_background_fault(&account_id).await;
                 return CandidatePoll::empty();
             }
             Err(_) => {
@@ -1056,6 +1064,7 @@ impl Dispatcher {
                     timeout_ms = self.config.tenant_poll_timeout.as_millis() as u64,
                     "[dispatcher] tenant poll timed out; skipping this tick"
                 );
+                self.cache.release_background_fault(&account_id).await;
                 return CandidatePoll::empty();
             }
         };
@@ -1097,11 +1106,17 @@ impl Dispatcher {
             // rebuild (pool open + vault decrypt + migration check) once per
             // TTL for as long as backed-off retries or held leases wait out
             // their windows; after a provider-wide rate-limit incident that
-            // churn would synchronize across every deferred tenant. An empty
-            // poll never touches: a tenant the slow scan merely visited
-            // stays a background fault and drains from the cache on the
-            // short background TTL.
+            // churn would synchronize across every deferred tenant.
             self.cache.touch(&account_id).await;
+        } else {
+            // An empty poll never touches — and it hands the fault straight
+            // back rather than letting it ride out the background TTL. The
+            // full scan faults every tenant within seconds, so even a short
+            // residency stacks the whole fleet's pools onto the cluster at
+            // once (account_cache module docs: Scan footprint); released
+            // here, a scan holds at most its fan-out's worth of tenants. A
+            // no-op for entries serving traffic has promoted.
+            self.cache.release_background_fault(&account_id).await;
         }
         let mut hint_cleared = false;
         match (has_work, hint_stamp) {
@@ -1445,10 +1460,14 @@ impl Dispatcher {
                 }
             }
 
-            // Maintenance: due system tasks (the cheap settings-table
-            // is_due gate; run_task re-checks before claiming).
+            // Maintenance: system tasks that are due, or whose ledger run is
+            // ready to resume — the same gate run_task re-checks before
+            // claiming, so the poll and the executor agree on "work".
             for task in system_tasks() {
-                if task.is_due(&core).await {
+                if runner::should_dispatch(&core, task.as_ref())
+                    .await
+                    .map_err(scan())?
+                {
                     items.push_back(WorkItem::SystemTask {
                         db_id: db.id.clone(),
                         task_id: task.id().to_string(),

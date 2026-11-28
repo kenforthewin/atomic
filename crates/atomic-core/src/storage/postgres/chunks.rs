@@ -1353,6 +1353,33 @@ impl ChunkStore for PostgresStorage {
         Ok(result.rows_affected() as i32)
     }
 
+    /// The status predicate mirrors [`Self::enqueue_pipeline_jobs_from_statuses`];
+    /// keep the two in sync.
+    async fn has_due_drafts(&self, max_updated_at: &str) -> StorageResult<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM atoms a
+                WHERE a.db_id = $1
+                  AND a.updated_at <= $2
+                  AND (
+                    a.embedding_status = 'pending'
+                    OR (a.embedding_status = 'complete' AND a.tagging_status = 'pending')
+                  )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM atom_pipeline_jobs j
+                    WHERE j.atom_id = a.id AND j.db_id = a.db_id
+                  )
+             )",
+        )
+        .bind(&self.db_id)
+        .bind(max_updated_at)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| {
+            AtomicCoreError::DatabaseOperation(format!("Failed to check for due drafts: {}", e))
+        })
+    }
+
     async fn claim_pipeline_jobs(
         &self,
         limit: i32,

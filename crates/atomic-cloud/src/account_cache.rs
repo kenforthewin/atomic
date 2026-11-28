@@ -33,7 +33,10 @@
 //!    whole fleet resident — a hidden ordering constraint between two
 //!    independently tuned knobs (scaling doc #2). On the short TTL a
 //!    scan's faults drain by the next sweep instead, regardless of how the
-//!    scan interval and the idle TTL compare.
+//!    scan interval and the idle TTL compare. That TTL is the **backstop**,
+//!    not the primary release: a poll that finds nothing hands its fault
+//!    back at once through [`AccountCache::release_background_fault`] (see
+//!    "Scan footprint" below).
 //! 2. **Hard cap** — if the cache is still at
 //!    [`AccountCacheConfig::max_entries`], the evictable entries closest
 //!    to their idle deadline (`last_touched` plus their TTL, so unpromoted
@@ -47,6 +50,23 @@
 //! has a live subscriber the cache temporarily exceeds it rather than
 //! orphaning a connection; growth stays bounded by the number of accounts
 //! with open WebSockets.
+//!
+//! # Scan footprint
+//!
+//! Every cached entry holds an open pool against the shared cluster, so
+//! residency is spent in `max_connections`, not just memory. The
+//! dispatcher's full scan faults every active tenant in within seconds (its
+//! fan-out is bounded, its duration is not long), so if each fault stayed
+//! resident for even the short background TTL, the scan's peak connection
+//! count would grow with the **fleet size** — and at ~100 tenants it
+//! exhausted the cluster's 200-connection budget every interval, failing
+//! the scan's own polls, backups, and serving requests alike (scaling doc
+//! #2, 2026-11). So a dispatch poll that finds no work releases its fault
+//! immediately ([`AccountCache::release_background_fault`]): the pool drops
+//! with the entry, and a scan's peak footprint is bounded by its fan-out
+//! (`dispatcher::SCAN_CONCURRENCY` tenants mid-poll), independent of how
+//! many tenants exist. Rebuild churn is unchanged — scan faults never
+//! outlived the interval anyway — only the overlap goes away.
 //!
 //! # Load coalescing
 //!
@@ -135,10 +155,12 @@ pub struct AccountCacheConfig {
     /// under the TTL, silently coupling two knobs that are tuned
     /// independently (scaling doc #2). A background fault only needs to
     /// survive its own tick — the poll that faulted it promotes it within
-    /// the same tick if it found live ledger state — so entries that
-    /// showed no work drain at the first sweep past this TTL. Effectively
-    /// capped at `idle_ttl`: a background fault never outlives a serving
-    /// entry. Default 60 seconds.
+    /// the same tick if it found live ledger state, and otherwise releases
+    /// it outright ([`AccountCache::release_background_fault`]) — so this
+    /// TTL is the backstop for faults no poll settled (e.g. an executor
+    /// that refaulted a tenant evicted mid-tick). Effectively capped at
+    /// `idle_ttl`: a background fault never outlives a serving entry.
+    /// Default 60 seconds.
     pub background_idle_ttl: Duration,
     /// Max connections in each tenant's pool. Every cached account holds an
     /// open pool against the shared cluster, so each must stay small —
@@ -354,11 +376,14 @@ impl AccountCache {
     /// promotes via [`touch`](Self::touch) — keeps a tenant warm; polling
     /// alone can't pin the cache at cap. A miss still builds, so dispatch
     /// always sees fresh data — but the built entry starts as a
-    /// **background fault** living on the short
-    /// [`AccountCacheConfig::background_idle_ttl`], so a full scan's faults
-    /// drain by the next sweep unless the poll finds work worth promoting.
-    /// That bound is what lets the scan interval and the idle TTL be tuned
-    /// independently: no ordering between them can pin the fleet resident.
+    /// **background fault**: the poll either promotes it
+    /// ([`touch`](Self::touch)) or hands it straight back
+    /// ([`release_background_fault`](Self::release_background_fault)), with
+    /// the short [`AccountCacheConfig::background_idle_ttl`] as the backstop
+    /// for faults nothing settled. That is what lets the scan interval and
+    /// the idle TTL be tuned independently — no ordering between them can
+    /// pin the fleet resident — and what keeps a scan's connection footprint
+    /// bounded by its fan-out (module docs: Scan footprint).
     pub async fn get_for_dispatch(&self, account_id: &str) -> Result<TenantHandle, CloudError> {
         self.lookup_or_build(account_id, false).await
     }
@@ -388,6 +413,38 @@ impl AccountCache {
             }
             None => false,
         }
+    }
+
+    /// Drop `account_id`'s entry iff it is still an unpromoted background
+    /// fault with no live WebSocket subscriber, returning whether it was
+    /// dropped. Never loads.
+    ///
+    /// The other half of [`touch`](Self::touch): a dispatch poll that found
+    /// no work hands its fault back here instead of leaving it to the
+    /// background TTL, so its pool closes as soon as the poll's own handle
+    /// is gone (module docs: Scan footprint). The predicate makes it safe
+    /// to call unconditionally: an entry serving traffic or the dispatcher
+    /// has promoted (`background == false`) — or one a WebSocket session is
+    /// listening on — is somebody else's and stays put. A worker still
+    /// holding a handle from an earlier tick keeps its own manager (and
+    /// pool) alive until it settles; the next poll simply refaults.
+    pub async fn release_background_fault(&self, account_id: &str) -> bool {
+        let entry = {
+            let mut inner = self.inner.lock().await;
+            let releasable = inner
+                .entries
+                .get(account_id)
+                .is_some_and(|entry| entry.background && entry.evictable());
+            if !releasable {
+                return false;
+            }
+            inner.entries.remove(account_id)
+        };
+        self.evictions.fetch_add(1, Ordering::Relaxed);
+        // Dropped outside the map lock: the last manager handle takes its
+        // pool (and the pool's connections) with it.
+        drop(entry);
+        true
     }
 
     /// [`get_or_load`](Self::get_or_load), plus the per-request convergence

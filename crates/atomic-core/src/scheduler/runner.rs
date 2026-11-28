@@ -47,9 +47,36 @@ pub enum DispatchOutcome {
     /// lease, or a pending row is still inside its backoff window. Skip
     /// this tick.
     Skipped,
-    /// [`ScheduledTask::is_due`] returned false — no ledger row was
-    /// created or touched.
+    /// [`should_dispatch`] returned false — the task isn't due and the
+    /// ledger holds no run ready to resume; no ledger row was created or
+    /// touched.
     NotDue,
+}
+
+/// Whether `task` should be dispatched against `core` now: it is due by its
+/// own [`ScheduledTask::is_due`], **or** the ledger holds a run of it that
+/// is ready to resume — a pending retry whose backoff has elapsed, or a
+/// crashed run whose lease expired.
+///
+/// The second arm is the ledger's half of the contract. Retry and reclaim
+/// timing belong to the ledger, but a run only reaches the claim through
+/// this gate — and a work-gated task's trigger can be consumed by the very
+/// run that then fails or crashes (the draft sweep enqueues its drafts,
+/// then the process dies). Without this arm that run would sit unsettled
+/// until the trigger happened to fire again, and an unsettled row reads as
+/// live work to every host that watches the ledger. The ledger lookup only
+/// runs when the task isn't otherwise due, and rides the claim index.
+///
+/// Hosts that schedule tasks themselves (the cloud dispatcher) must gate on
+/// this, not on `is_due` alone, so their view matches [`run_task`]'s.
+pub async fn should_dispatch(
+    core: &AtomicCore,
+    task: &dyn ScheduledTask,
+) -> Result<bool, AtomicCoreError> {
+    if task.is_due(core).await {
+        return Ok(true);
+    }
+    Ok(!core.list_runnable_task_runs(task.id()).await?.is_empty())
 }
 
 /// Run one scheduled task against one database through the ledger.
@@ -62,7 +89,7 @@ pub async fn run_task(
     task: &dyn ScheduledTask,
     ctx: &TaskContext,
 ) -> Result<DispatchOutcome, AtomicCoreError> {
-    if !task.is_due(core).await {
+    if !should_dispatch(core, task).await? {
         return Ok(DispatchOutcome::NotDue);
     }
 

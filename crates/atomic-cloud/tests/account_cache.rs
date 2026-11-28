@@ -396,6 +396,116 @@ async fn background_faults_live_on_short_ttl_until_promoted() {
     .await;
 }
 
+/// The account's tenant database name, from its control-plane mapping.
+async fn tenant_db_of(control: &ControlPlane, account_id: &str) -> String {
+    sqlx::query_scalar("SELECT db_name FROM account_databases WHERE account_id = $1")
+        .bind(account_id)
+        .fetch_one(control.pool())
+        .await
+        .expect("tenant database mapping")
+}
+
+/// Scaling doc #2, the scan-footprint fix (2026-11): a dispatch poll that
+/// finds no work hands its fault back through `release_background_fault`,
+/// and the release must actually return the tenant's connections to the
+/// cluster — not merely forget the entry. At ~100 tenants, faults lingering
+/// even for the short background TTL stacked the whole fleet's pools onto
+/// the cluster every scan and exhausted `max_connections`.
+///
+/// The predicate is what makes the dispatcher's unconditional call safe:
+/// only an unpromoted fault with no WebSocket listener is the scan's to
+/// give back. Serving entries, promoted faults, and listened-to faults stay.
+#[tokio::test]
+async fn release_background_fault_returns_connections_and_spares_live_entries() {
+    with_control_db("release_background_fault", |url| async move {
+        let (control, cluster) = setup(&url).await;
+        let account_id = provision(&control, &cluster, "released").await;
+        let db_name = tenant_db_of(&control, &account_id).await;
+        // TTLs far beyond the test's runtime: anything that leaves the cache
+        // here left through the release, never a sweep.
+        let cache = cache_with(
+            &control,
+            &cluster,
+            AccountCacheConfig {
+                idle_ttl: Duration::from_secs(3600),
+                background_idle_ttl: Duration::from_secs(3600),
+                ..AccountCacheConfig::default()
+            },
+        );
+        let drained = || {
+            support::connections_after_drain(&cluster.cluster_url, &db_name, Duration::from_secs(5))
+        };
+
+        // An unpromoted fault is released — and once the poll's own handle
+        // is gone, the tenant's connections are back with the cluster.
+        let polled = cache
+            .get_for_dispatch(&account_id)
+            .await
+            .expect("dispatch fault");
+        polled.manager.list_databases().await.expect("poll query");
+        drop(polled);
+        assert!(
+            cache.release_background_fault(&account_id).await,
+            "an unpromoted fault must be released"
+        );
+        assert!(!cache.contains(&account_id).await);
+        assert_eq!(
+            drained().await,
+            0,
+            "a released fault must return its connections to the cluster"
+        );
+        assert!(
+            !cache.release_background_fault(&account_id).await,
+            "releasing a missing entry is a reported no-op"
+        );
+        assert!(!cache.contains(&account_id).await, "release never loads");
+
+        // A fault the dispatcher promoted (its poll found work) stays.
+        cache
+            .get_for_dispatch(&account_id)
+            .await
+            .expect("dispatch refault");
+        cache.touch(&account_id).await;
+        assert!(
+            !cache.release_background_fault(&account_id).await,
+            "a promoted fault is not the scan's to release"
+        );
+        assert!(cache.contains(&account_id).await);
+        cache.evict(&account_id).await;
+
+        // A fault serving traffic has since hit is a serving entry now.
+        cache
+            .get_for_dispatch(&account_id)
+            .await
+            .expect("dispatch refault");
+        cache.get_or_load(&account_id).await.expect("serving hit");
+        assert!(
+            !cache.release_background_fault(&account_id).await,
+            "a fault promoted by serving traffic must stay"
+        );
+        assert!(cache.contains(&account_id).await);
+        cache.evict(&account_id).await;
+
+        // A fault a WebSocket session is listening on stays until the
+        // listener leaves — same rule as every other eviction path.
+        let listened = cache
+            .get_for_dispatch(&account_id)
+            .await
+            .expect("dispatch refault");
+        let rx = listened.event_tx.subscribe();
+        assert!(
+            !cache.release_background_fault(&account_id).await,
+            "a live subscriber must block the release"
+        );
+        drop(rx);
+        assert!(
+            cache.release_background_fault(&account_id).await,
+            "without the subscriber the fault is releasable again"
+        );
+    })
+    .await;
+}
+
 /// Hard-cap companion to the background TTL: when the cap forces an
 /// eviction, victims are picked by idle *deadline* (`last_touched` plus the
 /// entry's TTL), not raw recency — so a full scan hitting a saturated cache
