@@ -46,8 +46,10 @@ pub trait ScheduledTask: Send + Sync {
     /// richer triggers (e.g. dirty-flag tasks).
     ///
     /// This is the hot path (N tasks × N databases per tick) — it must stay
-    /// settings-table-cheap and never query `task_runs`; the ledger is only
-    /// consulted after this returns `true`.
+    /// settings-table-cheap and never query `task_runs`. Runs the ledger
+    /// holds ready to resume are [`runner::should_dispatch`]'s concern, not
+    /// this predicate's: a work-gated override only has to say whether
+    /// *new* work exists.
     async fn is_due(&self, core: &crate::AtomicCore) -> bool {
         state::is_due(core, self.id(), self.default_interval(), true).await
     }

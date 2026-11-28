@@ -29,7 +29,7 @@ authoritative.
 | # | Concern | Bites at (order) | Hard wall? |
 |---|---------|------------------|------------|
 | 1 | Concurrently-active tenant connections | ~35 simultaneously active tenants | no (config) |
-| 2 | Dispatcher slow scan × AccountCache | ~100s of tenants (churn), ~1000 (thrash) | no |
+| 2 | Dispatcher slow scan × AccountCache | hit #1's budget at ~100 (fixed 2026-11); rebuild churn ~1000 | no |
 | 3 | Per-request control-plane auth | high RPS, not tenant count | no |
 | 4 | Deploy-time fleet migration wall time | ~1000s of tenants × migration cost | no (policy) |
 | 5 | Disk: sold storage vs volume | sold-GB ≈ volume-GB (overcommit) | **yes** |
@@ -102,15 +102,67 @@ cycle per TTL. Pinned by
 `tests/dispatcher.rs::scan_evicts_idle_tenant_but_executed_work_keeps_tenant_resident`,
 and `tests/dispatcher.rs::deferred_ledger_rows_keep_hinted_tenant_resident_across_ttl`.
 
+**The pulse was the problem (incident, 2026-11-11 → 11-28).** The 60s
+background TTL bounded residency in *time* but not in *width*: the scan
+fans out 16-wide and finishes in seconds, so every tenant it faulted was
+resident at the same moment, each holding its pool's connections (~2–3
+per tenant after a build: the pooled connection plus the migration
+check's lock connection, more with a second KB). This was concern #1's
+budget, not this concern's churn, and the estimate below missed the
+interaction: at **~100 tenants** every full scan pinned the cluster at
+`max_connections=200` for 30–60s. Each scan, ~50 polls timed out
+(~6.4k warnings/day), roughly one backup pass in ten failed with `too
+many clients`, the reaper's orphan arm failed every pass, serving
+requests occasionally 5xx'd during the window, and the stalled polls
+pushed scan duration past the 30s "full scan over budget" alert. Fix:
+an empty (or failed) poll **releases its fault immediately**
+(`AccountCache::release_background_fault`), so the pool closes as the
+poll finishes and the scan's peak footprint is bounded by
+`SCAN_CONCURRENCY` tenants, independent of fleet size. Rebuild churn is
+unchanged (scan faults never outlived the interval anyway); the 60s TTL
+stays as the backstop for faults no poll settled. Pinned by
+`tests/dispatcher.rs::full_scan_releases_idle_tenants_as_it_goes` and
+`tests/account_cache.rs::release_background_fault_returns_connections_and_spares_live_entries`,
+both of which assert the tenant's connections actually leave
+`pg_stat_activity`, not just the cache map.
+
+**…and most tenants weren't empty (found post-deploy, same day).** The
+release only covers polls that find nothing, and almost none did: the
+`draft_pipeline` system task ran on a bare 60s interval, so every tenant
+was "due" on every full scan whether or not it had drafts. ~60 of ~106
+tenants per scan were promoted to resident, hinted, re-polled every 2s,
+and queued behind the 8-slot maintenance pool — each holding its pool
+warm — so the cluster still pinned at 200 after the release shipped
+(cache metrics: 62 serving entries, 0 background). Fix (atomic-core):
+`DraftPipelineTask::is_due` is now work-gated — due only when a draft has
+passed its quiet window with no pipeline job queued
+(`ChunkStore::has_due_drafts`), or, for cores running their own pipeline,
+when a queued job is due — exactly the two things a run does. Work-gating
+broke an assumption the runner leaned on ("a failure leaves the task
+due"): a run can consume its trigger and then fail or crash, leaving an
+unsettled row nothing re-fires — and the dispatcher keeps any tenant with
+a non-terminal row hot. So the gate both the runner and the dispatcher
+now use is `scheduler::runner::should_dispatch`: due by the task's own
+predicate, **or** the ledger holds a run ready to resume (backoff elapsed
+or lease expired). Pinned by
+`atomic-core/tests/pipeline_tests.rs::draft_pipeline_is_due_only_with_work_*`
+and `::crashed_draft_run_resumes_without_drafts_*`.
+Lesson for the scan: **"due" must mean "a run would do something"**; a
+system task that is due on a timer alone looks like work to every host
+that polls many databases. Concern #1's structural fix (a pod-wide
+tenant-connection budget owned by `AccountCache`) is the follow-up that
+makes the next such mistake a queue, not an outage.
+
 **Bites at.** Gradually: N × (pool fault + ledger queries) per 900s is
 ~1 poll/s at 1000 tenants — fine as query load. The scan still faults
 every tenant once per interval, so a per-interval rebuild pass (pool open
-+ provider decrypt per tenant per 900s) remains; but residency is now a
-short pulse (out by the first sweep past the 60s background TTL) instead
-of a floor, and the hard-cap pass evicts by idle *deadline*, so scan
-artifacts are sacrificed before serving entries when the cap bites. Call
-it: rebuild churn noticeable in the **high hundreds**, structural fix
-warranted at **~1000+**.
++ migration check + provider decrypt per tenant per 900s) remains, but
+its connection footprint is now O(`SCAN_CONCURRENCY`), not O(N), and the
+hard-cap pass evicts by idle *deadline*, so scan artifacts are sacrificed
+before serving entries when the cap bites. Call it: rebuild churn
+noticeable in the **high hundreds**, structural fix warranted at
+**~1000+** — and watch `last_full_scan_seconds` (it is the first signal
+to move if either estimate is wrong again).
 
 **Signal.** Exported live since 2026-07-13:
 `atomic_cloud_dispatcher_last_full_scan_seconds` /
@@ -133,9 +185,15 @@ time-driven work into the control plane: a `next_run_at` column per
 (account, schedule) written at schedule-save time, so cron/feed due-ness
 becomes one indexed control-plane query and the full scan exists only for
 lost-hint recovery. (c) Peek ledgers without faulting the full tenant
-handle (a bare one-shot connection, no cache entry) — rejected for now:
-per-scan connection open/close per tenant trades cache memory for cluster
-connection churn, which concern #1 says is the scarcer resource. (d) The
+handle (a bare one-shot connection, no cache entry) — rejected at the
+time on the grounds that per-scan open/close churn spends concern #1's
+budget. That reasoning had it backwards: the scan already rebuilt every
+tenant every interval, so churn was a sunk cost, and concern #1's budget
+is *concurrent* connections, which lingering faults spent and churn
+doesn't. The applied fix (release-on-empty-poll, above) takes (c)'s
+footprint without giving up the cache's build coalescing; a bare peek
+remains an option if build cost itself (migration check, decrypt) starts
+to matter. (d) The
 outbox/LISTEN-NOTIFY pattern the plan deferred "until N+1 hurts" — this
 section is the definition of "hurts."
 

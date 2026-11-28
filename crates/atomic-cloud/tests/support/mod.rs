@@ -141,6 +141,39 @@ pub async fn drop_database(base_url: &str, db_name: &str) {
     let _ = conn.close().await;
 }
 
+/// Open client connections to `db_name`, waiting up to `within` for them to
+/// drain to zero and returning the last count seen. A dropped sqlx pool
+/// closes its sockets immediately, but each server backend exits on its own
+/// schedule, so `pg_stat_activity` lags a moment behind — hence the wait.
+/// Asserting `== 0` on the result is "this database's connections went back
+/// to the cluster", the budget the scaling doc's concern #1 is about.
+pub async fn connections_after_drain(
+    base_url: &str,
+    db_name: &str,
+    within: std::time::Duration,
+) -> i64 {
+    let mut conn = PgConnection::connect(base_url)
+        .await
+        .expect("connect for connection count");
+    let deadline = tokio::time::Instant::now() + within;
+    let count = loop {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = $1 AND backend_type = 'client backend'",
+        )
+        .bind(db_name)
+        .fetch_one(&mut conn)
+        .await
+        .expect("count connections");
+        if count == 0 || tokio::time::Instant::now() >= deadline {
+            break count;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    let _ = conn.close().await;
+    count
+}
+
 /// Non-panicking [`drop_database`], for sweep paths where a failed drop
 /// should not mask the test result.
 async fn try_drop_database(base_url: &str, db_name: &str) {
