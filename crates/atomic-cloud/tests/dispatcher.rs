@@ -26,7 +26,7 @@ use atomic_cloud::{
     configure_cloud_app, issue_token, list_hinted_accounts, mark_hint, provision_account,
     set_active_provider, tenant_schema_target, upsert_credentials, AccountCache,
     AccountCacheConfig, AccountPlane, AccountPlaneConfig, BreakerConfig, ChatStreamLimiter,
-    CloudAuth, CloudError, ClusterConfig, ControlPlane, CoreExecutor, CredentialOrigin, Dispatcher,
+    CloudAuth, CloudError, ControlPlane, CoreExecutor, CredentialOrigin, Dispatcher,
     DispatcherConfig, ExecOutcome, FallbackAppState, ManagedKeys, NewAccount, NewCredentials,
     PlanRegistry, PoolCaps, Provider, ProviderBreaker, QuotaBilling, Readiness, SecretKey,
     TenantPlane, TenantQueue, TokenScope, WorkClass, WorkExecutor, WorkItem, WorkerPoolsConfig,
@@ -48,13 +48,7 @@ use tokio_tungstenite::tungstenite::Message;
 const BASE_DOMAIN: &str = "cloudtest.local";
 const EVENT_DEADLINE: Duration = Duration::from_secs(20);
 
-fn cluster_config() -> ClusterConfig {
-    ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    }
-}
+use support::cluster_config;
 
 async fn connect_control(control_url: &str) -> ControlPlane {
     let control = ControlPlane::connect(
@@ -1006,16 +1000,8 @@ async fn full_scan_releases_idle_tenants_as_it_goes() {
                 !cache.contains(&tenant.account_id).await,
                 "an empty poll must release its fault, not leave it for the TTL"
             );
-            assert_eq!(
-                support::connections_after_drain(
-                    &cluster_config().cluster_url,
-                    &tenant.db_name,
-                    Duration::from_secs(5),
-                )
-                .await,
-                0,
-                "a released tenant's connections must be back with the cluster"
-            );
+            support::assert_tenant_connections_returned(&tenant.db_name, Duration::from_secs(5))
+                .await;
         }
         assert!(
             cache.contains(&busy.account_id).await,

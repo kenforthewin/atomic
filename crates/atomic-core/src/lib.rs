@@ -79,7 +79,7 @@ pub use providers::{ProviderConfig, ProviderType};
 pub use registry::{DatabaseInfo, OAuthCodeInfo, Registry};
 pub use search::{ScopeFilter, SearchMode, SearchOptions};
 #[cfg(feature = "postgres")]
-pub use storage::PgPoolConfig;
+pub use storage::{PgPoolConfig, PgSchemaPolicy};
 pub use tokens::ApiTokenInfo;
 pub use wiki::runner::RegenOutcome;
 
@@ -295,6 +295,24 @@ impl CanvasCache {
     }
 }
 
+/// How to open a Postgres-backed core (see
+/// [`AtomicCore::open_postgres_with_options`] and
+/// [`DatabaseManager::new_postgres_with_options`]). The `Default` matches
+/// [`AtomicCore::open_postgres`]: env-sized pool, settings-derived
+/// providers, migrate on open.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Default)]
+pub struct PgOpenOptions {
+    /// Connection pool sizing and timeouts.
+    pub pool: PgPoolConfig,
+    /// `Some` puts the core in explicit provider-config mode; `None` reads
+    /// provider config from settings (see
+    /// [`AtomicCore::open_postgres_with_pool_and_provider`]).
+    pub provider_config: Option<ProviderConfig>,
+    /// Whether the open migrates the schema or only verifies it.
+    pub schema: PgSchemaPolicy,
+}
+
 /// Main library facade providing high-level operations
 #[derive(Clone)]
 pub struct AtomicCore {
@@ -486,11 +504,37 @@ impl AtomicCore {
         pool_config: PgPoolConfig,
         provider_config: Option<ProviderConfig>,
     ) -> Result<Self, AtomicCoreError> {
+        Self::open_postgres_with_options(
+            database_url,
+            db_id,
+            registry,
+            PgOpenOptions {
+                pool: pool_config,
+                provider_config,
+                schema: PgSchemaPolicy::Migrate,
+            },
+        )
+        .await
+    }
+
+    /// The general Postgres constructor every other `open_postgres*`
+    /// delegates to; see [`PgOpenOptions`] for what each option controls.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres_with_options(
+        database_url: &str,
+        db_id: &str,
+        registry: Option<Arc<registry::Registry>>,
+        options: PgOpenOptions,
+    ) -> Result<Self, AtomicCoreError> {
         use storage::PostgresStorage;
 
-        let pg_storage =
-            PostgresStorage::connect_with_config(database_url, db_id, pool_config).await?;
-        pg_storage.initialize().await?;
+        let PgOpenOptions {
+            pool,
+            provider_config,
+            schema,
+        } = options;
+        let pg_storage = PostgresStorage::connect_with_config(database_url, db_id, pool).await?;
+        pg_storage.apply_schema_policy(schema).await?;
 
         Self::reconcile_pg_vector_index(&pg_storage, provider_config.as_ref()).await?;
 
@@ -918,6 +962,34 @@ impl AtomicCore {
     /// facade.
     async fn settings_for_background(&self) -> Option<HashMap<String, String>> {
         self.settings_for_ai().await.ok()
+    }
+
+    /// Settings for an in-process pipeline drain, resolved afresh before
+    /// every run it claims ([`embedding::PipelineSettings::Live`]). A drain
+    /// keeps claiming work enqueued after the call that started it, so a
+    /// snapshot taken at spawn would apply a provider rotated meanwhile
+    /// (`update_provider_config`) to none of that work.
+    ///
+    /// `force_tagging` overlays `auto_tagging_enabled = true` (the explicit
+    /// tagging retry); it then falls back to the raw global tier when the
+    /// resolver fails, never the per-DB rows.
+    fn live_pipeline_settings(&self, force_tagging: bool) -> embedding::PipelineSettings {
+        let core = self.clone();
+        embedding::PipelineSettings::Live(Arc::new(move || {
+            let core = core.clone();
+            Box::pin(async move {
+                let mut settings = core.settings_for_background().await;
+                if force_tagging {
+                    if settings.is_none() {
+                        settings = core.storage.get_global_settings_sync().await.ok();
+                    }
+                    if let Some(settings) = settings.as_mut() {
+                        settings.insert("auto_tagging_enabled".to_string(), "true".to_string());
+                    }
+                }
+                settings
+            })
+        }))
     }
 
     /// Get the storage path (for display purposes).
@@ -2580,23 +2652,14 @@ impl AtomicCore {
         }
         let on_event = self.wrap_event_for_cache(on_event);
         let canvas_cache = Some(self.canvas_cache.clone());
-        match self.settings_for_background().await {
-            Some(s) => embedding::process_queued_pipeline_jobs_with_settings(
-                self.storage.clone(),
-                on_event,
-                s,
-                canvas_cache,
-            )
-            .await
-            .map_err(AtomicCoreError::Embedding),
-            None => embedding::process_queued_pipeline_jobs(
-                self.storage.clone(),
-                on_event,
-                canvas_cache,
-            )
-            .await
-            .map_err(AtomicCoreError::Embedding),
-        }
+        embedding::process_queued_pipeline_jobs_with_settings(
+            self.storage.clone(),
+            on_event,
+            self.live_pipeline_settings(false),
+            canvas_cache,
+        )
+        .await
+        .map_err(AtomicCoreError::Embedding)
     }
 
     /// Claim up to `limit` due jobs from the durable pipeline ledger and
@@ -2976,13 +3039,6 @@ impl AtomicCore {
             .set_tagging_status_sync(atom_id, "pending", None)
             .await?;
 
-        let mut bg_settings = match self.settings_for_background().await {
-            Some(settings) => settings,
-            // Hard read failure in the resolver — fall back to the raw
-            // global tier (provider/model config), never the per-DB rows.
-            None => self.storage.get_global_settings_sync().await?,
-        };
-        bg_settings.insert("auto_tagging_enabled".to_string(), "true".to_string());
         let on_event = self.wrap_event_for_cache(on_event);
         let job = AtomPipelineJobRequest {
             atom_id: atom_id.to_string(),
@@ -2994,13 +3050,13 @@ impl AtomicCore {
         };
         self.storage.enqueue_pipeline_jobs_sync(&[job]).await?;
         // Direct module call (not `process_queued_pipeline_jobs`) because the
-        // retry forces `auto_tagging_enabled` into the settings map above —
-        // so the inline-execution gate is applied here explicitly.
+        // retry forces `auto_tagging_enabled` into the drain's settings — so
+        // the inline-execution gate is applied here explicitly.
         if self.inline_pipeline() {
             embedding::process_queued_pipeline_jobs_with_settings(
                 self.storage.clone(),
                 on_event,
-                bg_settings,
+                self.live_pipeline_settings(true),
                 Some(self.canvas_cache.clone()),
             )
             .await

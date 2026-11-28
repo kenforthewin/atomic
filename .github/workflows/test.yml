@@ -189,6 +189,92 @@ jobs:
             --locked \
             -- --test-threads=1
 
+  # The same atomic-cloud suite with the data plane routed through the
+  # production tenant pooler (deploy/pgbouncer.dockerfile, transaction mode).
+  # This is the transaction-pooling compatibility proof — sqlx prepared
+  # statements, transactions, SKIP LOCKED claims, pgvector types — and the
+  # regression guard against session-scoped state creeping onto the data
+  # plane (DEPLOY.md §6). Its own job so it runs alongside the direct run.
+  rust-test-cloud-pgbouncer:
+    name: Cloud tests (PgBouncer)
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: atomic
+          POSTGRES_PASSWORD: atomic
+          POSTGRES_DB: atomic_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U atomic"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ATOMIC_TEST_DATABASE_URL: postgres://atomic:atomic@localhost:5432/atomic_test
+      ATOMIC_TEST_POOLER_URL: postgres://atomic:atomic@localhost:6432/atomic_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install mold linker
+        run: sudo apt-get update && sudo apt-get install -y mold
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-test-pg-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-pg-
+            ${{ runner.os }}-cargo-test-
+            ${{ runner.os }}-cargo-
+
+      # Backup tests shell out to pg_dump/pg_restore (direct route).
+      - name: Install postgresql-client-16
+        run: |
+          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+            | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt jammy-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client-16
+
+      - name: Start PgBouncer (production image and config)
+        run: |
+          docker build -t atomic-pgbouncer -f deploy/pgbouncer.dockerfile deploy
+          docker run -d --name pgbouncer --network host \
+            -e PGBOUNCER_PASSWORD=atomic \
+            -e PGBOUNCER_UPSTREAM_HOST=127.0.0.1 \
+            atomic-pgbouncer
+          for _ in $(seq 1 30); do
+            pg_isready -h 127.0.0.1 -p 6432 -U atomic && exit 0
+            sleep 1
+          done
+          docker logs pgbouncer
+          exit 1
+
+      - name: Run atomic-cloud suite through PgBouncer
+        run: |
+          cargo test \
+            -p atomic-cloud \
+            --locked \
+            -- --test-threads=1
+
+      - name: PgBouncer logs
+        if: failure()
+        run: docker logs pgbouncer
+
   cloud-frontend-test:
     name: Cloud frontend tests
     runs-on: ubuntu-22.04

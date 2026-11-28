@@ -70,23 +70,45 @@ use crate::reserved_subdomains;
 /// `cluster_id` is recorded on every `account_databases` row from day one so
 /// a future shard split is mechanical (plan: "Tenant model"). v1 runs a
 /// single cluster, so there is exactly one of these per deployment.
+///
+/// Two routes reach the tenant databases. The **direct** route
+/// (`cluster_url`) serves the operational paths — provisioning, fleet
+/// migration, backups, the reaper — which hold session advisory locks. The
+/// optional **pooled** route (`pooler_url`) puts a transaction-pooling proxy
+/// (PgBouncer) in front of the same cluster for the data plane's tenant
+/// pools, so server connections scale with concurrent transactions rather
+/// than with resident tenants (DEPLOY.md §6). Session-scoped state can't
+/// cross a transaction pooler, which is why the split is per path.
 #[derive(Debug, Clone)]
 pub struct ClusterConfig {
     /// Identifier stored in `account_databases.cluster_id`.
     pub cluster_id: String,
-    /// Postgres URL of the shared tenant cluster. The database path
+    /// Direct Postgres URL of the shared tenant cluster. The database path
     /// component is replaced per-tenant; the user must be able to
     /// `CREATE DATABASE`. Query parameters (e.g. `sslmode`) are preserved.
     pub cluster_url: String,
+    /// URL of a transaction-pooling proxy in front of the same cluster,
+    /// used only by [`Self::tenant_serving_url`]. `None` routes the data
+    /// plane direct as well.
+    pub pooler_url: Option<String>,
 }
 
 impl ClusterConfig {
-    /// Connection URL for a tenant database on this cluster.
+    /// **Direct** connection URL for a tenant database: for operational
+    /// paths that need session semantics (advisory locks, `pg_dump`).
     pub fn tenant_db_url(&self, db_name: &str) -> Result<String, CloudError> {
-        let mut url = url::Url::parse(&self.cluster_url)
-            .map_err(|e| CloudError::InvalidUrl(format!("cluster URL: {e}")))?;
-        url.set_path(db_name);
-        Ok(url.into())
+        tenant_url(&self.cluster_url, db_name, "cluster URL")
+    }
+
+    /// Connection URL for a tenant database's **data-plane** pool (the
+    /// `AccountCache`): through the pooler when one is configured, direct
+    /// otherwise. Anything connecting this way must be transaction-pooling
+    /// safe — no session advisory locks, `LISTEN`, or session `SET`s.
+    pub fn tenant_serving_url(&self, db_name: &str) -> Result<String, CloudError> {
+        match &self.pooler_url {
+            Some(pooler_url) => tenant_url(pooler_url, db_name, "tenant pooler URL"),
+            None => self.tenant_db_url(db_name),
+        }
     }
 
     /// Short-lived connection to the cluster's `postgres` maintenance
@@ -101,6 +123,14 @@ impl ClusterConfig {
             .await
             .map_err(CloudError::db("connecting to cluster maintenance database"))
     }
+}
+
+/// `base` with its database path swapped for `db_name`, query preserved.
+fn tenant_url(base: &str, db_name: &str, what: &str) -> Result<String, CloudError> {
+    let mut url =
+        url::Url::parse(base).map_err(|e| CloudError::InvalidUrl(format!("{what}: {e}")))?;
+    url.set_path(db_name);
+    Ok(url.into())
 }
 
 /// Signup input for [`provision_account`].
@@ -1105,10 +1135,34 @@ mod tests {
         let cluster = ClusterConfig {
             cluster_id: "c1".into(),
             cluster_url: "postgres://u:p@host:5433/atomic_test?sslmode=require".into(),
+            pooler_url: None,
         };
         assert_eq!(
             cluster.tenant_db_url("acct_abc").unwrap(),
             "postgres://u:p@host:5433/acct_abc?sslmode=require"
+        );
+        assert_eq!(
+            cluster.tenant_serving_url("acct_abc").unwrap(),
+            cluster.tenant_db_url("acct_abc").unwrap(),
+            "without a pooler the data plane connects direct"
+        );
+    }
+
+    #[test]
+    fn tenant_serving_url_routes_through_the_pooler_and_operations_stay_direct() {
+        let cluster = ClusterConfig {
+            cluster_id: "c1".into(),
+            cluster_url: "postgres://u:p@postgres:5432/postgres".into(),
+            pooler_url: Some("postgres://u:p@pgbouncer:6432/postgres?sslmode=disable".into()),
+        };
+        assert_eq!(
+            cluster.tenant_serving_url("acct_abc").unwrap(),
+            "postgres://u:p@pgbouncer:6432/acct_abc?sslmode=disable"
+        );
+        assert_eq!(
+            cluster.tenant_db_url("acct_abc").unwrap(),
+            "postgres://u:p@postgres:5432/acct_abc",
+            "operational paths must never route through the pooler"
         );
     }
 }

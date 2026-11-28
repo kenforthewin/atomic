@@ -101,6 +101,19 @@ dashboards — alerts are the point.
    single series comes near the threshold. Confirm against
    `atomic_cloud_tenant_pool_connections` +
    `atomic_cloud_control_pool_connections` to see whether it's the pod.
+4b. **Tenant connection cap** (PgBouncer, DEPLOY.md §6) — once
+   `ATOMIC_CLOUD_TENANT_POOLING` is on, the cap lives here, and queueing
+   replaces exhaustion as the first symptom:
+   `sum(pgbouncer_pools_client_waiting_connections) > 0` for 1m — clients
+   are queueing for a server connection; brief blips are the queue doing
+   its job, sustained waits mean the cap (or one tenant's pool) binds.
+   `max(pgbouncer_pools_client_maxwait_seconds) > 5` — someone waited
+   longer than a request should; past `query_wait_timeout` (15s) the
+   client is disconnected and the app sees an error.
+   Server use near the cap: sum of `pgbouncer_pools_server_active_connections`
+   + `…_server_idle_connections` + `…_server_used_connections` over 90% of
+   `PGBOUNCER_MAX_USER_CONNECTIONS` (120). Alert #4 still watches the
+   cluster as a whole.
 5. **Dispatcher liveness and scan time** (doc #2):
    `atomic_cloud_dispatcher_last_tick_age_seconds > 300` — the tick loop
    is a spawned task; a panic kills it silently while its duration gauges
@@ -125,6 +138,8 @@ dashboards — alerts are the point.
   (`rate(atomic_cloud_dispatcher_jobs_executed_total[5m])`).
 - Host: CPU, RAM, disk on the data volume (doc #8's "the missing Grafana
   item").
+- PgBouncer: server connections in use vs `max_user_connections`, clients
+  waiting, max wait — the tenant connection cap at a glance.
 - Postgres: connections vs max, per-database sizes (sums to the sold-GB
   overcommit picture, doc #5), autovacuum age (doc #7).
 

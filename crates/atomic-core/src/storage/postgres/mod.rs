@@ -114,6 +114,25 @@ impl Default for PgPoolConfig {
     }
 }
 
+/// What opening a Postgres-backed core does about the database's schema.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PgSchemaPolicy {
+    /// Bring the schema up to [`PostgresStorage::target_schema_version`],
+    /// serializing concurrent openers on a **session** advisory lock. The
+    /// right default wherever this process owns the database's schema.
+    #[default]
+    Migrate,
+    /// Never write schema: require the database to be at (or past) the
+    /// target already, failing with [`AtomicCoreError::SchemaBehind`]
+    /// otherwise. For hosts that migrate databases out of band and may reach
+    /// them through a transaction-pooling proxy (PgBouncer
+    /// `pool_mode = transaction`), which hands each transaction whichever
+    /// server connection is free — so a session-scoped lock taken through
+    /// it can be stranded on a connection the opener never sees again.
+    RequireCurrent,
+}
+
 /// Sentinel `db_id` for the global settings tier.
 ///
 /// Postgres has no `registry.db`, so one settings table serves both roles
@@ -265,6 +284,49 @@ impl PostgresStorage {
         self.run_migrations().await
     }
 
+    /// Make the schema satisfy `policy`: migrate it, or verify it is
+    /// already current (see [`PgSchemaPolicy`]).
+    pub async fn apply_schema_policy(&self, policy: PgSchemaPolicy) -> Result<(), AtomicCoreError> {
+        match policy {
+            PgSchemaPolicy::Migrate => self.run_migrations().await,
+            PgSchemaPolicy::RequireCurrent => {
+                let current = self.schema_version().await?;
+                let target = Self::target_schema_version();
+                if current < target {
+                    return Err(AtomicCoreError::SchemaBehind { current, target });
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The database's recorded schema version: the highest applied
+    /// migration, or `0` for a database with no `schema_version` table yet.
+    ///
+    /// Errors reading the version propagate — never read as `0`, which
+    /// would make a populated database look fresh.
+    pub async fn schema_version(&self) -> Result<i32, AtomicCoreError> {
+        let table_exists: bool = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'schema_version')"
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| {
+            AtomicCoreError::DatabaseOperation(format!("Schema version check failed: {e}"))
+        })?;
+        if !table_exists {
+            return Ok(0);
+        }
+        // `schema_version.version` is INTEGER (int4); the decode type must
+        // match exactly or sqlx's strict type check rejects the row.
+        sqlx::query_scalar::<_, i32>("SELECT COALESCE(MAX(version), 0) FROM schema_version")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| {
+                AtomicCoreError::DatabaseOperation(format!("Reading schema_version failed: {e}"))
+            })
+    }
+
     /// The schema version this binary's compiled migration registry targets
     /// — the highest version in [`MIGRATIONS`], i.e. what
     /// [`initialize`](Self::initialize) brings a database to.
@@ -343,32 +405,10 @@ impl PostgresStorage {
         &self,
         migrations: &[(i32, &str)],
     ) -> Result<(), AtomicCoreError> {
-        // Errors reading the current version must propagate, never default
-        // to 0: treating a failed read as "fresh database" re-runs every
-        // migration against an already-populated schema.
-        let table_exists: bool = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_name = 'schema_version')"
-        )
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| {
-            AtomicCoreError::DatabaseOperation(format!("Schema version check failed: {e}"))
-        })?;
-
-        // `schema_version.version` is INTEGER (int4); the decode type must
-        // match exactly or sqlx's strict type check rejects the row.
-        let current_version: i32 = if table_exists {
-            sqlx::query_scalar::<_, i32>("SELECT COALESCE(MAX(version), 0) FROM schema_version")
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|e| {
-                    AtomicCoreError::DatabaseOperation(format!(
-                        "Reading schema_version failed: {e}"
-                    ))
-                })?
-        } else {
-            0
-        };
+        // A failed read propagates (see `schema_version`): treating it as a
+        // fresh database would re-run every migration against a populated
+        // schema.
+        let current_version = self.schema_version().await?;
 
         for &(version, sql) in migrations {
             if version > current_version {

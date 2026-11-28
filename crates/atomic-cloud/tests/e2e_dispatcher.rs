@@ -23,9 +23,9 @@ use actix_web::{App, HttpServer};
 use atomic_cloud::{
     configure_cloud_app, issue_token, provision_account, set_active_provider, upsert_credentials,
     AccountCache, AccountCacheConfig, AccountPlane, AccountPlaneConfig, BreakerConfig,
-    ChatStreamLimiter, CloudAuth, ClusterConfig, ControlPlane, CredentialOrigin, Dispatcher,
-    DispatcherConfig, FallbackAppState, ManagedKeys, NewAccount, NewCredentials, PoolCaps,
-    Provider, QuotaBilling, Readiness, SecretKey, TenantPlane, TokenScope, WorkerPoolsConfig,
+    ChatStreamLimiter, CloudAuth, ControlPlane, CredentialOrigin, Dispatcher, DispatcherConfig,
+    FallbackAppState, ManagedKeys, NewAccount, NewCredentials, PoolCaps, Provider, QuotaBilling,
+    Readiness, SecretKey, TenantPlane, TokenScope, WorkerPoolsConfig,
 };
 use atomic_test_support::MockAiServer;
 use futures_util::StreamExt;
@@ -40,13 +40,7 @@ use tokio_tungstenite::tungstenite::Message;
 const BASE_DOMAIN: &str = "cloudtest.local";
 const EVENT_DEADLINE: Duration = Duration::from_secs(20);
 
-fn cluster_config() -> ClusterConfig {
-    ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    }
-}
+use support::cluster_config;
 
 async fn connect_control(control_url: &str) -> ControlPlane {
     let control = ControlPlane::connect(

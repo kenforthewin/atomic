@@ -72,13 +72,7 @@ use support::{create_database, drop_database, with_control_db, CapturingSender};
 
 const BASE_DOMAIN: &str = "cloudtest.local";
 
-fn cluster_config() -> ClusterConfig {
-    ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    }
-}
+use support::cluster_config;
 
 /// The simulation's run tunables: small fan-out, fast connect failure for
 /// the dropped-database tenant, and a ZERO retry-backoff base so the

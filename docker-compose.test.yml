@@ -12,3 +12,20 @@ services:
       interval: 2s
       timeout: 5s
       retries: 5
+
+  # The production tenant pooler (deploy/pgbouncer.dockerfile), same config.
+  # Point the atomic-cloud suite's data plane through it with
+  # ATOMIC_TEST_POOLER_URL=postgres://atomic:atomic_test@localhost:6433/atomic_test
+  # — the transaction-pooling compatibility run (DEPLOY.md §6).
+  pgbouncer:
+    build:
+      context: ./deploy
+      dockerfile: pgbouncer.dockerfile
+    environment:
+      PGBOUNCER_PASSWORD: atomic_test
+      PGBOUNCER_UPSTREAM_HOST: postgres
+    ports:
+      - "6433:6432"
+    depends_on:
+      postgres:
+        condition: service_healthy

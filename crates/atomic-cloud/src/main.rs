@@ -76,13 +76,34 @@ struct ClusterArgs {
     /// shard split. v1 runs a single cluster.
     #[arg(long, env = "ATOMIC_CLOUD_CLUSTER_ID", default_value = "primary")]
     cluster_id: String,
+
+    /// Postgres URL of a transaction-pooling proxy (PgBouncer,
+    /// `pool_mode = transaction`) in front of the same cluster. When set,
+    /// the data plane's tenant pools connect through it, so server
+    /// connections scale with concurrent transactions instead of with
+    /// cached tenants; provisioning, migrations, backups, and the reaper
+    /// keep using --cluster-url (they hold session advisory locks). The
+    /// database path component is replaced per tenant, as for
+    /// --cluster-url. See DEPLOY.md §6.
+    #[arg(long, env = "ATOMIC_CLOUD_TENANT_POOLER_URL")]
+    tenant_pooler_url: Option<String>,
 }
 
 impl ClusterArgs {
+    /// `--tenant-pooler-url`, with an empty value read as unset: the compose
+    /// file interpolates it from a toggle, and an unset toggle renders "".
+    fn pooler_url(&self) -> Option<&str> {
+        self.tenant_pooler_url
+            .as_deref()
+            .filter(|url| !url.trim().is_empty())
+    }
+
     fn into_config(self) -> ClusterConfig {
+        let pooler_url = self.pooler_url().map(str::to_owned);
         ClusterConfig {
             cluster_id: self.cluster_id,
             cluster_url: self.cluster_url,
+            pooler_url,
         }
     }
 }
@@ -1577,14 +1598,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             // Tenant content and the encrypted-credential ciphertexts travel the
             // app↔Postgres link; on a real deployment that link must be TLS.
-            // sqlx negotiates TLS from the URL's sslmode, so warn when neither
-            // connection URL requires it (the operator may still terminate TLS
+            // sqlx negotiates TLS from the URL's sslmode, so warn for each
+            // connection URL that doesn't require it (the operator may still terminate TLS
             // via a trusted local proxy/socket, hence a warning, not a refusal).
             if !base_is_localhost {
-                for (flag, pg_url) in [
-                    ("--control-url", cli.control_url.as_str()),
-                    ("--cluster-url", cluster.cluster_url.as_str()),
-                ] {
+                let pg_urls = [
+                    ("--control-url", Some(cli.control_url.as_str())),
+                    ("--cluster-url", Some(cluster.cluster_url.as_str())),
+                    ("--tenant-pooler-url", cluster.pooler_url()),
+                ];
+                for (flag, pg_url) in pg_urls
+                    .into_iter()
+                    .filter_map(|(flag, url)| url.map(|url| (flag, url)))
+                {
                     if !pg_url_requires_tls(pg_url) {
                         tracing::warn!(
                             "{flag} does not require TLS (no sslmode=require/verify-ca/verify-full): \

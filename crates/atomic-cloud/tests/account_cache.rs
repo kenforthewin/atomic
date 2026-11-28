@@ -26,11 +26,7 @@ async fn setup(control_url: &str) -> (ControlPlane, ClusterConfig) {
     .await
     .expect("connect control plane");
     control.initialize().await.expect("migrate control plane");
-    let cluster = ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    };
+    let cluster = support::cluster_config();
     (control, cluster)
 }
 
@@ -432,12 +428,7 @@ async fn release_background_fault_returns_connections_and_spares_live_entries() 
                 ..AccountCacheConfig::default()
             },
         );
-        let drained = || {
-            support::connections_after_drain(&cluster.cluster_url, &db_name, Duration::from_secs(5))
-        };
-
-        // An unpromoted fault is released — and once the poll's own handle
-        // is gone, the tenant's connections are back with the cluster.
+        // An unpromoted fault is released…
         let polled = cache
             .get_for_dispatch(&account_id)
             .await
@@ -449,11 +440,9 @@ async fn release_background_fault_returns_connections_and_spares_live_entries() 
             "an unpromoted fault must be released"
         );
         assert!(!cache.contains(&account_id).await);
-        assert_eq!(
-            drained().await,
-            0,
-            "a released fault must return its connections to the cluster"
-        );
+        // …and once the poll's own handle is gone, its connections are
+        // back with the cluster.
+        support::assert_tenant_connections_returned(&db_name, Duration::from_secs(5)).await;
         assert!(
             !cache.release_background_fault(&account_id).await,
             "releasing a missing entry is a reported no-op"
@@ -625,6 +614,67 @@ async fn hard_cap_never_evicts_live_receivers_and_evict_removes() {
             // With `a` gone the cap holds again for the next insert.
             cache.get_or_load(&a).await.expect("reload a");
             assert_eq!(cache.len().await, 1, "cap enforced once evictable");
+        },
+    )
+    .await;
+}
+
+/// DEPLOY.md §6: the cache is the data plane, and the data plane may run
+/// through a transaction pooler — so a tenant open verifies the schema and
+/// never migrates it (migrating takes a session advisory lock the pooler
+/// would strand). A lagging tenant fails the open with `SchemaBehind`, and
+/// its schema is left exactly as found for the direct-route owners
+/// (fleet runner, reaper) to bring current.
+#[tokio::test]
+async fn lagging_tenant_open_verifies_and_never_migrates() {
+    with_control_db(
+        "lagging_tenant_open_verifies_and_never_migrates",
+        |url| async move {
+            let (control, cluster) = setup(&url).await;
+            let account_id = provision(&control, &cluster, "lagging").await;
+            let db_name = tenant_db_of(&control, &account_id).await;
+            let target = atomic_cloud::tenant_schema_target();
+
+            // Make the tenant look like one an older binary provisioned.
+            let direct = sqlx::PgPool::connect(&cluster.tenant_db_url(&db_name).unwrap())
+                .await
+                .expect("connect tenant directly");
+            sqlx::query("DELETE FROM schema_version WHERE version = $1")
+                .bind(target)
+                .execute(&direct)
+                .await
+                .expect("lower the recorded version");
+
+            let cache = cache_with(&control, &cluster, AccountCacheConfig::default());
+            let err = cache
+                .get_or_load(&account_id)
+                .await
+                .expect_err("a lagging tenant must not open");
+            assert!(
+                matches!(
+                    &err,
+                    CloudError::Core {
+                        source: atomic_core::AtomicCoreError::SchemaBehind { current, target: t },
+                        ..
+                    } if *current < target && *t == target
+                ),
+                "expected SchemaBehind, got {err:?}"
+            );
+            assert!(
+                !cache.contains(&account_id).await,
+                "a failed open caches nothing"
+            );
+
+            let recorded: i32 =
+                sqlx::query_scalar("SELECT COALESCE(MAX(version), 0) FROM schema_version")
+                    .fetch_one(&direct)
+                    .await
+                    .expect("read schema_version");
+            assert!(
+                recorded < target,
+                "the open must not migrate: recorded {recorded}, target {target}"
+            );
+            direct.close().await;
         },
     )
     .await;

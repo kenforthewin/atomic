@@ -91,11 +91,7 @@ impl Harness {
         rate_limits: DataPlaneRateLimits,
         billing: atomic_cloud::Billing,
     ) -> Self {
-        let cluster = ClusterConfig {
-            cluster_id: "test-cluster-1".to_string(),
-            cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-                .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-        };
+        let cluster = support::cluster_config();
 
         // Build the plan registry AFTER any plan-limit mutation a test made
         // (tests mutate via `set_free_limits` before calling spawn).

@@ -2,11 +2,13 @@
 // Mounted read-only into the grafana-alloy service (docker-compose.yml,
 // monitoring profile). Operator runbook: ../MONITORING.md.
 //
-// Three scrape sources, one sink:
+// Four scrape sources, one sink:
 //   - the pod's internal /metrics listener (atomic-cloud:9464 — compose
 //     network only, never published on the host)
 //   - postgres-exporter (connections vs max_connections, autovacuum,
 //     per-database sizes — scaling doc #1/#7)
+//   - pgbouncer-exporter (server connections vs max_user_connections,
+//     clients waiting — the tenant connection cap, DEPLOY.md §6)
 //   - alloy's built-in unix (node) exporter for host CPU/RAM/disk
 //     (scaling doc #5/#8; the host filesystem is mounted at /host/*)
 // Export goes through Grafana Cloud's OTLP gateway (the "OTLP" card on the
@@ -57,6 +59,17 @@ prometheus.scrape "postgres" {
   targets = [{
     __address__ = "postgres-exporter:9187",
     job         = "postgres",
+  }]
+  scrape_interval = "30s"
+  forward_to      = [otelcol.receiver.prometheus.convert.receiver]
+}
+
+// PgBouncer. The exporter's default port is 9127. Waiting clients are the
+// first sign the tenant connection cap is binding.
+prometheus.scrape "pgbouncer" {
+  targets = [{
+    __address__ = "pgbouncer-exporter:9127",
+    job         = "pgbouncer",
   }]
   scrape_interval = "30s"
   forward_to      = [otelcol.receiver.prometheus.convert.receiver]

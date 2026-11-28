@@ -9,6 +9,10 @@
 //!     cargo test -p atomic-cloud -- --test-threads=1
 //! ```
 //!
+//! Add `ATOMIC_TEST_POOLER_URL=postgres://atomic:atomic_test@localhost:6433/atomic_test`
+//! (the compose file's pgbouncer) to route the data plane through the
+//! production transaction pooler — see [`cluster_config`].
+//!
 //! Each test creates a uniquely named control-plane database under the
 //! `atomic_cloud_test_` prefix and drops it afterwards even when the test
 //! body panics ([`with_control_db`] catches the unwind, cleans up, then
@@ -37,6 +41,21 @@ use sqlx::{Connection, PgConnection};
 /// Dedicated prefix for control-plane databases created by this suite — the
 /// startup sweep matches it and nothing else.
 pub const TEST_DB_PREFIX: &str = "atomic_cloud_test_";
+
+/// The test cluster, as every suite sees it: tenant databases on
+/// `ATOMIC_TEST_DATABASE_URL`, and — when `ATOMIC_TEST_POOLER_URL` is set —
+/// the data plane routed through a transaction pooler in front of it
+/// (`docker-compose.test.yml`'s pgbouncer), so the same suites double as
+/// the transaction-pooling compatibility run. Call inside
+/// [`with_control_db`], which has verified the cluster URL is set.
+pub fn cluster_config() -> atomic_cloud::ClusterConfig {
+    atomic_cloud::ClusterConfig {
+        cluster_id: "test-cluster-1".to_string(),
+        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
+            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
+        pooler_url: std::env::var("ATOMIC_TEST_POOLER_URL").ok(),
+    }
+}
 
 /// Swap the database name in the test-cluster URL. The conventional test URL
 /// (`postgres://atomic:atomic_test@localhost:5433/atomic_test`) always ends
@@ -172,6 +191,26 @@ pub async fn connections_after_drain(
     };
     let _ = conn.close().await;
     count
+}
+
+/// Assert that `db_name`'s data-plane connections went back to the
+/// cluster within `within` — the invariant that bounds a direct-route
+/// pod's connection footprint (scaling doc #1/#2).
+///
+/// On the pooled route (`ATOMIC_TEST_POOLER_URL`) server connections belong
+/// to the pooler, which reaps them on its own idle timeout, so there is
+/// nothing to assert here: PgBouncer's `max_user_connections` is the
+/// invariant on that route.
+pub async fn assert_tenant_connections_returned(db_name: &str, within: std::time::Duration) {
+    let cluster = cluster_config();
+    if cluster.pooler_url.is_some() {
+        return;
+    }
+    assert_eq!(
+        connections_after_drain(&cluster.cluster_url, db_name, within).await,
+        0,
+        "{db_name}'s connections must be back with the cluster"
+    );
 }
 
 /// Non-panicking [`drop_database`], for sweep paths where a failed drop

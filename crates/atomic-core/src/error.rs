@@ -68,6 +68,11 @@ pub enum AtomicCoreError {
     /// General database operation error (string-based)
     #[error("Database operation error: {0}")]
     DatabaseOperation(String),
+
+    /// The database's schema is older than this binary requires, and the
+    /// open was told not to migrate it (`PgSchemaPolicy::RequireCurrent`).
+    #[error("Database schema is at version {current}, but version {target} is required")]
+    SchemaBehind { current: i32, target: i32 },
 }
 
 /// Result type alias for atomic-core operations
