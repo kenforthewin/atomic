@@ -1460,10 +1460,14 @@ impl Dispatcher {
                 }
             }
 
-            // Maintenance: due system tasks (the cheap settings-table
-            // is_due gate; run_task re-checks before claiming).
+            // Maintenance: system tasks that are due, or whose ledger run is
+            // ready to resume — the same gate run_task re-checks before
+            // claiming, so the poll and the executor agree on "work".
             for task in system_tasks() {
-                if task.is_due(&core).await {
+                if runner::should_dispatch(&core, task.as_ref())
+                    .await
+                    .map_err(scan())?
+                {
                     items.push_back(WorkItem::SystemTask {
                         db_id: db.id.clone(),
                         task_id: task.id().to_string(),

@@ -926,6 +926,27 @@ impl SqliteStorage {
         Ok(count as i32)
     }
 
+    /// See `ChunkStore::has_due_drafts`. The status predicate mirrors
+    /// [`Self::enqueue_pipeline_jobs_from_statuses_sync`]; keep the two in
+    /// sync.
+    pub(crate) fn has_due_drafts_sync(&self, max_updated_at: &str) -> StorageResult<bool> {
+        let conn = self.db.read_conn()?;
+        conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM atoms a
+                WHERE a.updated_at <= ?1
+                  AND (
+                    a.embedding_status = 'pending'
+                    OR (a.embedding_status = 'complete' AND a.tagging_status = 'pending')
+                  )
+                  AND NOT EXISTS (SELECT 1 FROM atom_pipeline_jobs j WHERE j.atom_id = a.id)
+             )",
+            [max_updated_at],
+            |row| row.get(0),
+        )
+        .map_err(AtomicCoreError::from)
+    }
+
     pub(crate) fn claim_pipeline_jobs_sync(
         &self,
         limit: i32,
@@ -1462,6 +1483,10 @@ impl ChunkStore for SqliteStorage {
         max_updated_at: Option<&str>,
     ) -> StorageResult<i32> {
         self.enqueue_pipeline_jobs_from_statuses_sync(max_updated_at)
+    }
+
+    async fn has_due_drafts(&self, max_updated_at: &str) -> StorageResult<bool> {
+        self.has_due_drafts_sync(max_updated_at)
     }
 
     async fn claim_pipeline_jobs(

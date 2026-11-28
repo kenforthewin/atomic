@@ -126,6 +126,33 @@ stays as the backstop for faults no poll settled. Pinned by
 both of which assert the tenant's connections actually leave
 `pg_stat_activity`, not just the cache map.
 
+**…and most tenants weren't empty (found post-deploy, same day).** The
+release only covers polls that find nothing, and almost none did: the
+`draft_pipeline` system task ran on a bare 60s interval, so every tenant
+was "due" on every full scan whether or not it had drafts. ~60 of ~106
+tenants per scan were promoted to resident, hinted, re-polled every 2s,
+and queued behind the 8-slot maintenance pool — each holding its pool
+warm — so the cluster still pinned at 200 after the release shipped
+(cache metrics: 62 serving entries, 0 background). Fix (atomic-core):
+`DraftPipelineTask::is_due` is now work-gated — due only when a draft has
+passed its quiet window with no pipeline job queued
+(`ChunkStore::has_due_drafts`), or, for cores running their own pipeline,
+when a queued job is due — exactly the two things a run does. Work-gating
+broke an assumption the runner leaned on ("a failure leaves the task
+due"): a run can consume its trigger and then fail or crash, leaving an
+unsettled row nothing re-fires — and the dispatcher keeps any tenant with
+a non-terminal row hot. So the gate both the runner and the dispatcher
+now use is `scheduler::runner::should_dispatch`: due by the task's own
+predicate, **or** the ledger holds a run ready to resume (backoff elapsed
+or lease expired). Pinned by
+`atomic-core/tests/pipeline_tests.rs::draft_pipeline_is_due_only_with_work_*`
+and `::crashed_draft_run_resumes_without_drafts_*`.
+Lesson for the scan: **"due" must mean "a run would do something"**; a
+system task that is due on a timer alone looks like work to every host
+that polls many databases. Concern #1's structural fix (a pod-wide
+tenant-connection budget owned by `AccountCache`) is the follow-up that
+makes the next such mistake a queue, not an outage.
+
 **Bites at.** Gradually: N × (pool fault + ledger queries) per 900s is
 ~1 poll/s at 1000 tenants — fine as query load. The scan still faults
 every tenant once per interval, so a per-interval rebuild pass (pool open
