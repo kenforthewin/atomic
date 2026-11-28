@@ -569,6 +569,15 @@ pub trait ChunkStore: Send + Sync {
         max_updated_at: Option<&str>,
     ) -> StorageResult<i32>;
 
+    /// Whether any **draft** is waiting on the pipeline: an atom last
+    /// updated at or before `max_updated_at` whose statuses still request
+    /// pipeline work (the same predicate as
+    /// [`Self::enqueue_pipeline_jobs_from_statuses`]) but which has no
+    /// pipeline job queued. Atoms with a job row are already owned by the
+    /// ledger, so they never count. The draft scheduler's due-ness trigger
+    /// — an existence check, cheap enough for the per-tick hot path.
+    async fn has_due_drafts(&self, max_updated_at: &str) -> StorageResult<bool>;
+
     /// Atomically claim due pipeline jobs. Expired leases are claimable again.
     async fn claim_pipeline_jobs(
         &self,

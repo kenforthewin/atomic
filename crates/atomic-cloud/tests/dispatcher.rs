@@ -928,6 +928,108 @@ async fn scan_evicts_idle_tenant_but_executed_work_keeps_tenant_resident() {
     .await;
 }
 
+/// Scaling doc #2, the scan-footprint fix (2026-11), through a real tick.
+/// The full scan faults every active tenant in within seconds; when those
+/// faults lingered for the cache's background TTL, the whole fleet's pools
+/// sat on the cluster at once, and at ~100 tenants every scan exhausted
+/// `max_connections` — failing its own polls, backups, and serving
+/// requests. Each empty poll must therefore release its fault as it
+/// finishes, connections included, so a scan never holds more than its
+/// fan-out's worth of tenants. A tenant the scan finds work for is the
+/// exception and stays resident.
+///
+/// TTLs are an hour, and nothing sweeps: anything that leaves the cache
+/// here left through the poll's own release.
+#[tokio::test]
+async fn full_scan_releases_idle_tenants_as_it_goes() {
+    with_control_db("scan_releases_idle_tenants", |url| async move {
+        let control = connect_control(&url).await;
+        let mock = MockAiServer::start().await;
+        let busy = provision_tenant(&control, Some(&mock), "scan-busy").await;
+        disable_system_tasks(&busy).await;
+        let mut idle = Vec::new();
+        for i in 0..3 {
+            let tenant = provision_tenant(&control, None, &format!("scan-idle-{i}")).await;
+            disable_system_tasks(&tenant).await;
+            idle.push(tenant);
+        }
+
+        let cache = Arc::new(AccountCache::new(
+            control.clone(),
+            cluster_config(),
+            support::test_vault(),
+            AccountCacheConfig {
+                inline_pipeline: false,
+                idle_ttl: Duration::from_secs(3600),
+                background_idle_ttl: Duration::from_secs(3600),
+                ..AccountCacheConfig::default()
+            },
+        ));
+
+        // One durable pipeline row for `busy`, then evict it so the scan
+        // meets it cold, exactly like every other tenant.
+        let loaded = cache
+            .get_or_load(&busy.account_id)
+            .await
+            .expect("load busy");
+        loaded
+            .manager
+            .active_core()
+            .await
+            .expect("busy core")
+            .create_atom(
+                atomic_core::CreateAtomRequest {
+                    content: "pending ledger work for the scan to find".to_string(),
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .await
+            .expect("create atom")
+            .expect("atom inserted");
+        drop(loaded);
+        cache.evict(&busy.account_id).await;
+
+        let dispatcher = Dispatcher::new(
+            control.clone(),
+            Arc::clone(&cache),
+            test_config(WorkerPoolsConfig::default()),
+        );
+        let outcome = dispatcher.tick().await;
+        for handle in outcome.handles {
+            handle.await.expect("worker task");
+        }
+        assert_eq!(outcome.polled, 4, "the boot full scan polls every tenant");
+
+        for tenant in &idle {
+            assert!(
+                !cache.contains(&tenant.account_id).await,
+                "an empty poll must release its fault, not leave it for the TTL"
+            );
+            assert_eq!(
+                support::connections_after_drain(
+                    &cluster_config().cluster_url,
+                    &tenant.db_name,
+                    Duration::from_secs(5),
+                )
+                .await,
+                0,
+                "a released tenant's connections must be back with the cluster"
+            );
+        }
+        assert!(
+            cache.contains(&busy.account_id).await,
+            "a tenant the scan found work for stays resident"
+        );
+        assert_eq!(
+            cache.stats().await.background,
+            0,
+            "no scan fault outlives its poll"
+        );
+    })
+    .await;
+}
+
 /// Scaling doc #2, the deferred-work corner the settle-time touch alone
 /// misses: a tenant whose ledger rows are all pending but NOT due — a
 /// backed-off retry after a provider 429/Retry-After, an exponential
