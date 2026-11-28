@@ -106,16 +106,32 @@ impl DatabaseManager {
         pool_config: crate::storage::PgPoolConfig,
         provider_config: Option<crate::providers::ProviderConfig>,
     ) -> Result<Self, AtomicCoreError> {
-        // Bootstrap with a placeholder db_id; we'll look up the real default from Postgres
-        // once the schema has been migrated.
-        let core = AtomicCore::open_postgres_with_pool_and_provider(
+        Self::new_postgres_with_options(
+            _data_dir,
             database_url,
-            "default",
-            None,
-            pool_config.clone(),
-            provider_config.clone(),
+            crate::PgOpenOptions {
+                pool: pool_config,
+                provider_config,
+                schema: crate::PgSchemaPolicy::Migrate,
+            },
         )
-        .await?;
+        .await
+    }
+
+    /// The general Postgres manager constructor the others delegate to; see
+    /// [`crate::PgOpenOptions`]. Every core the manager resolves shares the
+    /// one pool and provider slot these options configure.
+    #[cfg(feature = "postgres")]
+    pub async fn new_postgres_with_options(
+        _data_dir: impl AsRef<Path>,
+        database_url: &str,
+        options: crate::PgOpenOptions,
+    ) -> Result<Self, AtomicCoreError> {
+        // Bootstrap with a placeholder db_id; we'll look up the real default
+        // from Postgres once the schema is in place.
+        let core =
+            AtomicCore::open_postgres_with_options(database_url, "default", None, options.clone())
+                .await?;
 
         // Seed the default database row if the `databases` table is empty.
         let databases = core.storage.list_databases_sync().await?;
@@ -140,14 +156,7 @@ impl DatabaseManager {
 
         // If the bootstrap db_id doesn't match the resolved default, swap to a core scoped to the right db_id.
         let core = if default_id != "default" {
-            AtomicCore::open_postgres_with_pool_and_provider(
-                database_url,
-                &default_id,
-                None,
-                pool_config,
-                provider_config,
-            )
-            .await?
+            AtomicCore::open_postgres_with_options(database_url, &default_id, None, options).await?
         } else {
             core
         };

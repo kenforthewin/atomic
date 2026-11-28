@@ -28,7 +28,7 @@ use actix_web::{App, HttpServer};
 use atomic_cloud::{
     configure_cloud_app, issue_token, provider_failure_policy, provision_account,
     set_active_provider, upsert_credentials, AccountCache, AccountCacheConfig, AccountPlane,
-    AccountPlaneConfig, BreakerConfig, ChatStreamLimiter, CloudAuth, ClusterConfig, ControlPlane,
+    AccountPlaneConfig, BreakerConfig, ChatStreamLimiter, CloudAuth, ControlPlane,
     CredentialOrigin, Dispatcher, DispatcherConfig, FallbackAppState, ManagedKeys, NewAccount,
     NewCredentials, Provider, ProviderBreaker, QuotaBilling, Readiness, SecretKey, TenantPlane,
     TokenScope, DEFAULT_CHAT_STREAMS_PER_ACCOUNT, DEFAULT_RETRY_AFTER_CAP,
@@ -45,13 +45,7 @@ use support::with_control_db;
 
 const BASE_DOMAIN: &str = "cloudtest.local";
 
-fn cluster_config() -> ClusterConfig {
-    ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    }
-}
+use support::cluster_config;
 
 async fn connect_control(control_url: &str) -> ControlPlane {
     let control = ControlPlane::connect(

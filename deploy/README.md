@@ -6,9 +6,12 @@ DNS-01), a colocated pgvector Postgres on an encrypted DO volume, backups to
 Cloudflare R2. DEPLOY.md stays the source of truth for *why*; this directory
 is the *how*.
 
-The app connects to Postgres **directly** — no pgbouncer. Transaction pooling
-breaks the app's session advisory locks (verified; DEPLOY.md §6), and at
-single-box scale the budget is `max_connections=200` + the app's pool caps.
+Two routes to Postgres (DEPLOY.md §6). The data plane's tenant pools go
+through **PgBouncer** in transaction mode once `ATOMIC_CLOUD_TENANT_POOLING`
+is set, so server connections scale with concurrent transactions and are
+capped by PgBouncer's `max_user_connections`. Everything that holds session
+advisory locks — control plane, provisioning, migrations, backups, the
+reaper — connects **directly**: transaction pooling strands those locks.
 
 DNS: only the **wildcard** `*.atomicapp.ai` points at the droplet (it covers
 `app.` and every tenant). The **apex stays on the marketing site** — served
@@ -16,9 +19,10 @@ through Cloudflare, untouched by provision.sh unless `APEX_DNS=1`.
 
 ```
 deploy/
-  docker-compose.yml   caddy + postgres + atomic-cloud
+  docker-compose.yml   caddy + postgres + pgbouncer + atomic-cloud
   Caddyfile            host passthrough, wildcard cert, X-Forwarded-For
   caddy.dockerfile     caddy + cloudflare DNS plugin (DNS-01)
+  pgbouncer.dockerfile tenant transaction pooler (config: pgbouncer/entrypoint.sh)
   cloud-init.yml       droplet first boot: docker, swap, volume mount
   .env.example         every knob, mapped to DEPLOY.md §8 — copy to .env
   scripts/provision.sh droplet + volume + firewall + Cloudflare DNS (idempotent)
@@ -85,7 +89,7 @@ inspects it.
 
 ## Known-expected warnings
 
-- `--control-url/--cluster-url does not require TLS`: expected — the app↔PG
+- `--control-url/--cluster-url/--tenant-pooler-url does not require TLS`: expected — the app↔PG
   link is a docker bridge on one host (§2's out-of-band case).
 - `email mode is 'log'`: only acceptable before Mailgun is wired, never with
   real users.

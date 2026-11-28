@@ -2,7 +2,10 @@
 
 ## Status
 
-**Planned** (2026-11-28). Supersedes the hand-rolled "pod-wide tenant
+**Implemented, dark** (2026-11-28; branch `feat/pgbouncer-tenant-pooling`):
+code, deploy stack, pooled CI job, and docs. Rollout steps 1–2 ship
+together (PgBouncer runs; the data plane stays direct until
+`ATOMIC_CLOUD_TENANT_POOLING` is set). Supersedes the hand-rolled "pod-wide tenant
 connection budget in `AccountCache`" sketched during the 2026-11
 connection-exhaustion incident (`atomic-cloud-scaling.md` §2). Realizes
 the fleet-scale topology `crates/atomic-cloud/DEPLOY.md` §6 already
@@ -162,10 +165,11 @@ gate tenants whose `last_migrated_version` lags.
 ## Rollout
 
 1. **Code, dark**: changes 1–2, pooled CI job green. Merge; deploy with
-   `ATOMIC_CLOUD_TENANT_POOLER_URL` unset (no behavior change).
-2. **Pooler, idle**: add the PgBouncer service; deploy; verify `psql`
+   `ATOMIC_CLOUD_TENANT_POOLING` unset (no behavior change).
+2. **Pooler, idle**: the same deploy starts PgBouncer; verify `psql`
    through it to a tenant DB and the exporter's metrics.
-3. **Cut over**: set `ATOMIC_CLOUD_TENANT_POOLER_URL`, restart the pod.
+3. **Cut over**: set `ATOMIC_CLOUD_TENANT_POOLING=on` in `.env` (compose
+   then fills `ATOMIC_CLOUD_TENANT_POOLER_URL`), restart the pod.
    Watch a full scan and the hourly gc cohort. **Rollback**: unset and
    restart; the direct path is unchanged.
 4. **Retune**: restore tenant pool defaults (change 2), drop the box
@@ -176,12 +180,9 @@ gate tenants whose `last_migrated_version` lags.
 
 ## Open questions
 
-- **PgBouncer version on Alpine**: confirm the pinned package is ≥ 1.21
-  with prepared-statement support; else build from source.
-- **Verify-only open vs a transaction-scoped migration lock**: the plan
-  prefers verify-only (cheaper opens, schema ownership stays with the
-  fleet runner). The alternative keeps migrate-on-open via
-  `pg_advisory_xact_lock` in one transaction, but changes self-hosted
-  migration semantics too.
+- ~~**PgBouncer version on Alpine**~~: Alpine 3.22 ships 1.24.0.
+- ~~**Verify-only open vs a transaction-scoped migration lock**~~:
+  verify-only (`PgSchemaPolicy::RequireCurrent`); self-hosted opens keep
+  `Migrate`.
 - **Numbers**: `max_user_connections = 120` and `default_pool_size = 3` are
   starting points; tune from the waiting-clients metric.

@@ -1,9 +1,11 @@
 # Atomic Cloud — production single-box stack (DEPLOY.md's single-pod topology).
 #
-# Three services on one droplet:
+# Four services on one droplet:
 #   caddy        TLS termination (wildcard via Cloudflare DNS-01) + reverse proxy
 #   postgres     the tenant cluster + control plane (pgvector), data on the
 #                encrypted DO volume
+#   pgbouncer    transaction pooler in front of the tenant databases
+#                (pgbouncer.dockerfile; DEPLOY.md §6)
 #   atomic-cloud the pod image (cloud.dockerfile)
 #
 # Plus an opt-in monitoring profile (COMPOSE_PROFILES=monitoring in .env;
@@ -12,14 +14,16 @@
 #                      and its own host (node) exporter; remote_writes to
 #                      Grafana Cloud (config: alloy/config.alloy)
 #   postgres-exporter  Postgres metrics (connections, autovacuum, per-DB sizes)
-# Without the profile, `docker compose up` starts exactly the three services
+#   pgbouncer-exporter PgBouncer pool metrics (waiting clients, server use)
+# Without the profile, `docker compose up` starts exactly the four services
 # above and the monitoring services are inert.
 #
-# The app connects to Postgres DIRECTLY, no pgbouncer: the provisioning /
-# migration / backup paths hold session advisory locks, which transaction
-# pooling breaks (verified: provisioning hangs — see DEPLOY.md §6). At
-# single-box launch scale the connection budget is handled by
-# max_connections=200 + the app's own pool caps instead.
+# Two routes to Postgres (DEPLOY.md §6). The data plane's tenant pools go
+# through pgbouncer when ATOMIC_CLOUD_TENANT_POOLING is set in .env, so
+# server connections scale with concurrent transactions, capped by
+# pgbouncer's max_user_connections. Everything that holds session advisory
+# locks — the control plane, provisioning, migrations, backups, the reaper
+# — always connects DIRECTLY: transaction pooling would strand those locks.
 #
 # Config comes from ./.env (copy .env.example) — never commit it.
 
@@ -118,12 +122,48 @@ services:
       # Direct to Postgres (see header note); no sslmode on a same-host bridge.
       ATOMIC_CLOUD_CONTROL_URL: postgres://atomic:${POSTGRES_PASSWORD}@postgres:5432/atomic_cloud_control
       ATOMIC_CLOUD_CLUSTER_URL: postgres://atomic:${POSTGRES_PASSWORD}@postgres:5432/postgres
+      # The data plane through pgbouncer, only while ATOMIC_CLOUD_TENANT_POOLING
+      # is set (any non-empty value). Unset renders an empty string, which the
+      # pod reads as "no pooler" — the rollback is unsetting it and restarting.
+      ATOMIC_CLOUD_TENANT_POOLER_URL: ${ATOMIC_CLOUD_TENANT_POOLING:+postgres://atomic:${POSTGRES_PASSWORD}@pgbouncer:6432/postgres}
     # The internal metrics listener (ATOMIC_CLOUD_METRICS_BIND in .env; off
     # when unset). expose: documents the port on the compose network WITHOUT
     # publishing it on the host — grafana-alloy scrapes it, the internet
     # (and tenants) cannot reach it. Never move this to ports:.
     expose:
       - "9464"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pgbouncer:
+        condition: service_healthy
+
+  pgbouncer:
+    build:
+      context: .
+      dockerfile: pgbouncer.dockerfile
+    restart: unless-stopped
+    logging: *default-logging
+    # max_client_conn (5000) plus server connections must fit the fd limit.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    environment:
+      PGBOUNCER_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      PGBOUNCER_UPSTREAM_HOST: postgres
+      # The connection cap and per-tenant pool (defaults and rationale in
+      # pgbouncer/entrypoint.sh; budget math in DEPLOY.md §6).
+      PGBOUNCER_MAX_USER_CONNECTIONS: ${PGBOUNCER_MAX_USER_CONNECTIONS:-120}
+      PGBOUNCER_DEFAULT_POOL_SIZE: ${PGBOUNCER_DEFAULT_POOL_SIZE:-3}
+    # Compose network only — like the pod's metrics port, never published.
+    expose:
+      - "6432"
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "6432"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     depends_on:
       postgres:
         condition: service_healthy
@@ -162,6 +202,7 @@ services:
     depends_on:
       - atomic-cloud
       - postgres-exporter
+      - pgbouncer-exporter
 
   postgres-exporter:
     profiles: ["monitoring"]
@@ -173,6 +214,19 @@ services:
       DATA_SOURCE_NAME: postgres://atomic:${POSTGRES_PASSWORD}@postgres:5432/postgres?sslmode=disable
     depends_on:
       postgres:
+        condition: service_healthy
+
+  pgbouncer-exporter:
+    profiles: ["monitoring"]
+    image: quay.io/prometheuscommunity/pgbouncer-exporter:latest
+    restart: unless-stopped
+    logging: *default-logging
+    # Reads PgBouncer's admin console (SHOW POOLS/STATS) as stats_users;
+    # serves :9127/metrics on the compose network for grafana-alloy.
+    command:
+      - --pgBouncer.connectionString=postgres://atomic:${POSTGRES_PASSWORD}@pgbouncer:6432/pgbouncer?sslmode=disable
+    depends_on:
+      pgbouncer:
         condition: service_healthy
 
 volumes:

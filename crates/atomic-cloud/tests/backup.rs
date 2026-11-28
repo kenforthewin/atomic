@@ -41,11 +41,7 @@ async fn setup(control_url: &str) -> (ControlPlane, ClusterConfig) {
     .await
     .expect("connect control plane");
     control.initialize().await.expect("migrate control plane");
-    let cluster = ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    };
+    let cluster = support::cluster_config();
     (control, cluster)
 }
 
@@ -1591,6 +1587,7 @@ async fn dump_and_restore_reject_bad_db_names() {
     let cluster = ClusterConfig {
         cluster_id: "c".into(),
         cluster_url: "postgres://u:pw@h:5432/x".into(),
+        pooler_url: None,
     };
     for bad in [
         "not_a_tenant",

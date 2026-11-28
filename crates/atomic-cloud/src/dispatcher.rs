@@ -1103,7 +1103,7 @@ impl Dispatcher {
             // the fast path will fault this tenant's handle every tick
             // regardless — letting it idle out would reclaim nothing (the
             // entry is refaulted within seconds) while costing a full
-            // rebuild (pool open + vault decrypt + migration check) once per
+            // rebuild (pool open + vault decrypt + schema check) once per
             // TTL for as long as backed-off retries or held leases wait out
             // their windows; after a provider-wide rate-limit incident that
             // churn would synchronize across every deferred tenant.
@@ -1582,6 +1582,7 @@ mod tests {
             crate::provision::ClusterConfig {
                 cluster_id: "test".to_string(),
                 cluster_url: "postgres://unused:unused@127.0.0.1:1/unused".to_string(),
+                pooler_url: None,
             },
             Arc::new(crate::keyvault::EnvMasterKeyVault::new([0u8; 32])),
             crate::account_cache::AccountCacheConfig::default(),

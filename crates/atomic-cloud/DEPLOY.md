@@ -226,49 +226,85 @@ correct live progress.
 
 ## 6. The cluster connection budget (REL-3)
 
-Each cached active tenant holds its own Postgres pool against the **shared**
-tenant cluster (`--tenant-pool-max-connections`, default 5). At fleet scale the
-fan-out is roughly:
+Each cached active tenant holds its own sqlx pool (`--tenant-pool-max-connections`,
+default 5), and sqlx pools drift to their max: a connection is returned on a
+spawned task, so back-to-back queries often find no idle connection and open
+another. Connected **directly**, Postgres connections therefore scale with
+*resident tenants*:
 
 ```
-max worst-case backend connections ≈ account_cache_max_entries
-                                      × tenant_pool_max_connections
-                                      × pods
+direct worst case ≈ account_cache_max_entries × tenant_pool_max_connections × pods
 ```
 
-A single pod with ~1000 cached tenants × 5 connections is ~5000 backend
-connections — far past a bare Postgres `max_connections`. At fleet scale
-that demands a pooler; at launch scale it demands a sized budget (see the
-limitation box below for why the pooler can't be transaction-mode yet).
-Whichever you run, size the cluster's real `max_connections` against your
-launch fleet, plus headroom for:
+That ceiling bit at ~100 tenants on `max_connections=200` (incident
+2026-11-11 → 11-28; `docs/plans/atomic-cloud-scaling.md` #1/#2). The fix is
+two routes to the cluster (`ClusterConfig`):
 
-- the control-plane pool (`--control-pool-max-connections`, default 25),
-- the nightly backup pass (`pg_dump` opens its own connections),
-- the reaper and other background loops.
+- **Data plane → PgBouncer, transaction mode** (`--tenant-pooler-url` /
+  `ATOMIC_CLOUD_TENANT_POOLER_URL`). The `AccountCache`'s tenant pools —
+  requests, WebSockets, dispatcher polls and workers, quota reads — connect
+  through the pooler, which holds a server connection only for the duration
+  of a transaction. Server connections scale with **concurrent
+  transactions**, capped across every tenant database by PgBouncer's
+  `max_user_connections`; over-demand queues (`query_wait_timeout`) instead
+  of exhausting the cluster. Client connections are cheap, so tenant
+  residency stops costing database connections.
+- **Operational paths → direct** (`--cluster-url`): the control plane,
+  provisioning, fleet migration, backups/restore checks, and the reaper.
+  They hold **session-scoped advisory locks**, and a transaction pooler
+  hands each transaction whichever server connection is free — a session
+  lock taken through it is stranded on a connection the caller never sees
+  again (reproduced 2026-07 on pgbouncer 1.24: provisioning hangs).
 
-> **Verified limitation (2026-07): transaction pooling does not work today.**
-> The provisioning, migration, and backup paths hold **session-scoped advisory
-> locks**, and transaction pooling migrates a client between server connections
-> across statements — provisioning hangs within seconds (reproduced against
-> pgbouncer 1.24 in `pool_mode = transaction`). Until the advisory-lock usage
-> is made transaction-scoped, the realistic options are:
->
-> - **Direct connections + a sized connection budget** — what the single-box
->   [`deploy/`](../../deploy) stack does: `max_connections = 200` on the
->   cluster, bounded by the app's per-tenant pool caps and idle TTLs. Fine
->   through soft-launch scale; the fan-out math above says when it stops
->   being fine.
-> - **Session-pooling mode** — safe, but sqlx holds its pool connections open,
->   so multiplexing gains are minimal; it mostly buys connection-storm
->   shielding.
->
-> Treat "make the pool paths transaction-pooling-safe" as the prerequisite for
-> the fleet-scale pgbouncer topology this section describes.
+What makes the data plane transaction-pooling safe:
 
-**[CONFIRM]** the connection budget: either a sized direct `max_connections`
-(single-box) or a session-mode pooler — and if you ever switch to transaction
-pooling, re-verify provisioning end-to-end first (see the limitation box).
+- **Tenant opens verify the schema; they never migrate it.** The cache opens
+  each tenant with `PgSchemaPolicy::RequireCurrent` (atomic-core): read
+  `schema_version`, fail with `SchemaBehind` if it lags the binary's target.
+  Migrating — and its session lock — belongs to provisioning, the boot fleet
+  runner, and the reaper, all on the direct route. CloudAuth and the
+  dispatcher's migration hold already keep traffic off lagging tenants.
+- **Prepared statements**: sqlx caches named statements per connection;
+  PgBouncer ≥ 1.21 with `max_prepared_statements` re-prepares them on
+  whichever server runs the transaction.
+- **Startup parameters**: sqlx sends `extra_float_digits`, listed in
+  `ignore_startup_parameters`.
+- **Per-tenant isolation**: a tenant's server connections are its
+  `default_pool_size` (3). A tenant whose queries block on locks holds at
+  most that many; its own further queries queue behind them (up to
+  `query_wait_timeout`), and other tenants are unaffected. An app-side
+  timeout does not free the server connection while Postgres still runs
+  the query.
+- **No session state on tenant databases**: no session advisory locks,
+  `LISTEN`, or session `SET` on the data plane. Anything that needs them
+  (the planned cross-pod LISTEN/NOTIFY event relay) must use the direct route.
+  CI's "Cloud tests (PgBouncer)" job runs the whole atomic-cloud suite
+  through the production pooler image to keep it that way.
+
+**Budget** against `max_connections=200` (single box):
+
+| Consumer | Connections |
+|---|---|
+| PgBouncer `max_user_connections` (all tenant DBs) | 120 |
+| Control-plane pool (`--control-pool-max-connections`) | 25 |
+| Fleet migration (concurrency 16 × ~2; deploy-time only) | ≤ 32 |
+| Backups, reaper, exporters, operator `psql` | ~10 |
+| Superuser reserve | 3 |
+
+The deploy stack (`deploy/`) runs PgBouncer from `pgbouncer.dockerfile`
+(config rendered by `pgbouncer/entrypoint.sh`; the `*` fallback database
+serves every tenant DB with no per-tenant config). The data plane routes
+through it while `ATOMIC_CLOUD_TENANT_POOLING` is set; unset it and restart
+the pod to roll back to direct. With the pooler on, the tenant pool caps are
+client-side only and can stay at their defaults.
+
+Without a pooler (`--tenant-pooler-url` unset) the direct formula above is
+the budget: size `--tenant-pool-max-connections`, the cache's
+`max_entries`, and `max_connections` together, and keep the tenant pool's
+idle timeout short.
+
+**[CONFIRM]** the connection budget: the PgBouncer cap plus the direct
+consumers above fit under the cluster's real `max_connections`.
 
 `pg_dump`/`pg_restore` must be on `PATH` in the pod image — backups and account
 deletion's final dump shell out to them. The shipped image (§7) bakes them in;
@@ -444,7 +480,7 @@ fast-follows.
 
 | ID | Risk | Why accepted for soft launch | Follow-up |
 |---|---|---|---|
-| **REL-3** | Tenant pool fan-out (`max_entries × pool × pods`) can exceed the cluster's connection budget at fleet scale. | §6 documents the budget math; single-box launch runs direct with sized `max_connections` (transaction-mode pgbouncer is currently incompatible — session advisory locks). | Make the pool paths transaction-pooling-safe, then add a boot sanity check relating fan-out to the budget. |
+| **REL-3** | Tenant pool fan-out (`max_entries × pool × pods`) can exceed the cluster's connection budget at fleet scale. | §6: the data plane goes through PgBouncer (transaction mode, `max_user_connections` caps all tenant DBs); tenant opens verify rather than migrate, so no session state rides the pooler; operational paths stay direct. | Multi-pod: split `max_user_connections` across pods, or run one shared pooler. |
 | **OPS-3** | Logs are human-text only — no JSON, no request-correlation id. | `account_id` is logged in hot paths, so an operator can grep by tenant + timestamp. | Add `--log-format json` + an `X-Request-Id` correlation id as the observability floor. |
 | **OPS-4** | `--trust-proxy-header` is off by default with no boot warning → per-IP limits collapse to the proxy IP behind a proxy. | Per-email and per-account limiters still apply. §4 documents it as required-behind-proxy. | Emit a boot `warn!` when no proxy-trust is configured but the bind looks proxied. |
 | **OPS-5** | `panic = "abort"` in the server profile → any panic aborts the whole pod (all tenants), not just the failing request. | Defensible fail-fast: durable state always recovers and the orchestrator restarts the pod. | Consider `panic = "unwind"` for the server profile later, accepting the larger binary. |

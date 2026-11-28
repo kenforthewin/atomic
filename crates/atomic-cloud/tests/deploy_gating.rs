@@ -27,9 +27,8 @@ use atomic_cloud::{
     abandoned_run_threshold, advance_deploy, configure_cloud_app, finalize_abandoned_runs,
     latest_deploy_run, run_fleet_gate, tenant_db_name, tenant_schema_target, AccountCache,
     AccountCacheConfig, AccountPlane, AccountPlaneConfig, AdvanceOutcome, ChatStreamLimiter,
-    CloudAuth, ClusterConfig, ControlPlane, DeployPolicy, FallbackAppState, FleetMigrationConfig,
-    FleetMigrator, ManagedKeys, QuotaBilling, Readiness, TenantPlane,
-    DEFAULT_CHAT_STREAMS_PER_ACCOUNT,
+    CloudAuth, ControlPlane, DeployPolicy, FallbackAppState, FleetMigrationConfig, FleetMigrator,
+    ManagedKeys, QuotaBilling, Readiness, TenantPlane, DEFAULT_CHAT_STREAMS_PER_ACCOUNT,
 };
 use atomic_core::storage::PostgresStorage;
 use chrono::{DateTime, Utc};
@@ -38,13 +37,7 @@ use support::{create_database, with_control_db, CapturingSender};
 
 const BASE_DOMAIN: &str = "cloudtest.local";
 
-fn cluster_config() -> ClusterConfig {
-    ClusterConfig {
-        cluster_id: "test-cluster-1".to_string(),
-        cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-            .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-    }
-}
+use support::cluster_config;
 
 async fn connect_control(control_url: &str) -> ControlPlane {
     let control = ControlPlane::connect(

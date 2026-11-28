@@ -79,7 +79,7 @@ pub use providers::{ProviderConfig, ProviderType};
 pub use registry::{DatabaseInfo, OAuthCodeInfo, Registry};
 pub use search::{ScopeFilter, SearchMode, SearchOptions};
 #[cfg(feature = "postgres")]
-pub use storage::PgPoolConfig;
+pub use storage::{PgPoolConfig, PgSchemaPolicy};
 pub use tokens::ApiTokenInfo;
 pub use wiki::runner::RegenOutcome;
 
@@ -295,6 +295,24 @@ impl CanvasCache {
     }
 }
 
+/// How to open a Postgres-backed core (see
+/// [`AtomicCore::open_postgres_with_options`] and
+/// [`DatabaseManager::new_postgres_with_options`]). The `Default` matches
+/// [`AtomicCore::open_postgres`]: env-sized pool, settings-derived
+/// providers, migrate on open.
+#[cfg(feature = "postgres")]
+#[derive(Debug, Clone, Default)]
+pub struct PgOpenOptions {
+    /// Connection pool sizing and timeouts.
+    pub pool: PgPoolConfig,
+    /// `Some` puts the core in explicit provider-config mode; `None` reads
+    /// provider config from settings (see
+    /// [`AtomicCore::open_postgres_with_pool_and_provider`]).
+    pub provider_config: Option<ProviderConfig>,
+    /// Whether the open migrates the schema or only verifies it.
+    pub schema: PgSchemaPolicy,
+}
+
 /// Main library facade providing high-level operations
 #[derive(Clone)]
 pub struct AtomicCore {
@@ -486,11 +504,37 @@ impl AtomicCore {
         pool_config: PgPoolConfig,
         provider_config: Option<ProviderConfig>,
     ) -> Result<Self, AtomicCoreError> {
+        Self::open_postgres_with_options(
+            database_url,
+            db_id,
+            registry,
+            PgOpenOptions {
+                pool: pool_config,
+                provider_config,
+                schema: PgSchemaPolicy::Migrate,
+            },
+        )
+        .await
+    }
+
+    /// The general Postgres constructor every other `open_postgres*`
+    /// delegates to; see [`PgOpenOptions`] for what each option controls.
+    #[cfg(feature = "postgres")]
+    pub async fn open_postgres_with_options(
+        database_url: &str,
+        db_id: &str,
+        registry: Option<Arc<registry::Registry>>,
+        options: PgOpenOptions,
+    ) -> Result<Self, AtomicCoreError> {
         use storage::PostgresStorage;
 
-        let pg_storage =
-            PostgresStorage::connect_with_config(database_url, db_id, pool_config).await?;
-        pg_storage.initialize().await?;
+        let PgOpenOptions {
+            pool,
+            provider_config,
+            schema,
+        } = options;
+        let pg_storage = PostgresStorage::connect_with_config(database_url, db_id, pool).await?;
+        pg_storage.apply_schema_policy(schema).await?;
 
         Self::reconcile_pg_vector_index(&pg_storage, provider_config.as_ref()).await?;
 

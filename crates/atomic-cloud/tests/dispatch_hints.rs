@@ -202,11 +202,7 @@ async fn hint_rows_cascade_with_account_deletion() {
         "hint_rows_cascade_with_account_deletion",
         |url| async move {
             let control = setup(&url).await;
-            let cluster = atomic_cloud::ClusterConfig {
-                cluster_id: "test-cluster-1".to_string(),
-                cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-                    .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-            };
+            let cluster = support::cluster_config();
 
             let account = provision_account(
                 &control,

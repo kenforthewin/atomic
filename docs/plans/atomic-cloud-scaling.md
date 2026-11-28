@@ -28,7 +28,7 @@ authoritative.
 
 | # | Concern | Bites at (order) | Hard wall? |
 |---|---------|------------------|------------|
-| 1 | Concurrently-active tenant connections | ~35 simultaneously active tenants | no (config) |
+| 1 | Concurrently-active tenant connections | ~35 active tenants direct; PgBouncer caps it (2026-11) | no (config) |
 | 2 | Dispatcher slow scan × AccountCache | hit #1's budget at ~100 (fixed 2026-11); rebuild churn ~1000 | no |
 | 3 | Per-request control-plane auth | high RPS, not tenant count | no |
 | 4 | Deploy-time fleet migration wall time | ~1000s of tenants × migration cost | no (policy) |
@@ -42,11 +42,14 @@ authoritative.
 ## 1. Concurrently-active tenant connections
 
 **Shape.** Postgres runs with `max_connections=200`
-(`deploy/docker-compose.yml`; no pgbouncer — session advisory locks in the
-provisioning/backup/deletion paths forbid transaction pooling, see
-DEPLOY.md §6). Each cached tenant holds a pool capped at
+(`deploy/docker-compose.yml`). Each cached tenant holds a pool capped at
 `tenant_pool_max_connections = 5` (`account_cache.rs`), plus the control
-pool, plus pg_dump/reaper/advisory-lock sessions.
+pool, plus pg_dump/reaper/advisory-lock sessions. Since 2026-11 the data
+plane can route through PgBouncer in transaction mode
+(`ATOMIC_CLOUD_TENANT_POOLING`; DEPLOY.md §6), which turns the per-tenant
+pools into cheap client connections and caps server connections across all
+tenants at `max_user_connections` (120); the advisory-lock paths stay
+direct.
 
 **Bites at.** 200 ÷ 5 ≈ 40 pools saturated, minus control-plane and
 operational headroom → **roughly 35 tenants running full-tilt
@@ -64,10 +67,15 @@ deploy/MONITORING.md.
 
 **Remediation ladder.** (a) Lower per-tenant pool to 3 — most tenant work
 is serial. (b) Raise `max_connections` with the droplet's RAM (each
-connection ~5–10MB worst case). (c) Split the *data plane* onto pgbouncer
-while keeping advisory-lock paths (provision/backup/delete/reaper) on
-direct connections — the constraint is per-path, not global. (d) Second
-cluster (the `cluster_id` column exists for exactly this).
+connection ~5–10MB worst case). (c) **Done (2026-11):** the data plane on
+PgBouncer, advisory-lock paths (provision/migrate/backup/delete/reaper)
+direct — the constraint was per-path, not global. Tenant opens verify the
+schema instead of migrating it (`PgSchemaPolicy::RequireCurrent`), which
+removed the last session lock from the data plane. With it on, the
+remaining knob is `max_user_connections` vs `max_connections`, and the
+symptom of saturation is PgBouncer queueing (MONITORING.md #4b), not
+connection errors. (d) Second cluster (the `cluster_id` column exists for
+exactly this).
 
 ## 2. Dispatcher slow scan × AccountCache (the cross-tenant ledger scan)
 
@@ -149,14 +157,15 @@ or lease expired). Pinned by
 and `::crashed_draft_run_resumes_without_drafts_*`.
 Lesson for the scan: **"due" must mean "a run would do something"**; a
 system task that is due on a timer alone looks like work to every host
-that polls many databases. Concern #1's structural fix (a pod-wide
-tenant-connection budget owned by `AccountCache`) is the follow-up that
-makes the next such mistake a queue, not an outage.
+that polls many databases. Concern #1's structural fix — a global
+tenant-connection cap, built as PgBouncer's `max_user_connections` on the
+data plane rather than in `AccountCache` (sqlx has no cross-pool limit) —
+is what makes the next such mistake a queue, not an outage.
 
 **Bites at.** Gradually: N × (pool fault + ledger queries) per 900s is
 ~1 poll/s at 1000 tenants — fine as query load. The scan still faults
 every tenant once per interval, so a per-interval rebuild pass (pool open
-+ migration check + provider decrypt per tenant per 900s) remains, but
++ schema check + provider decrypt per tenant per 900s) remains, but
 its connection footprint is now O(`SCAN_CONCURRENCY`), not O(N), and the
 hard-cap pass evicts by idle *deadline*, so scan artifacts are sacrificed
 before serving entries when the cap bites. Call it: rebuild churn

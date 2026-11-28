@@ -22,10 +22,9 @@ use actix_web::{App, HttpServer};
 use atomic_cloud::{
     configure_cloud_app, issue_token, list_hinted_accounts, provision_account_with_policy,
     set_active_provider, upsert_credentials, AccountCache, AccountCacheConfig, AccountPlane,
-    AccountPlaneConfig, ChatStreamLimiter, CloudAuth, ClusterConfig, ControlPlane,
-    CredentialOrigin, DemoPlane, FallbackAppState, ManagedKeys, NewAccount, NewCredentials,
-    Provider, QuotaBilling, Readiness, SecretKey, SubdomainPolicy, TokenScope,
-    DEFAULT_CHAT_STREAMS_PER_ACCOUNT,
+    AccountPlaneConfig, ChatStreamLimiter, CloudAuth, ControlPlane, CredentialOrigin, DemoPlane,
+    FallbackAppState, ManagedKeys, NewAccount, NewCredentials, Provider, QuotaBilling, Readiness,
+    SecretKey, SubdomainPolicy, TokenScope, DEFAULT_CHAT_STREAMS_PER_ACCOUNT,
 };
 use atomic_test_support::MockAiServer;
 use reqwest::header::HOST;
@@ -61,11 +60,7 @@ impl DemoHarness {
         .await
         .expect("connect control plane");
         control.initialize().await.expect("migrate control plane");
-        let cluster = ClusterConfig {
-            cluster_id: "test-cluster-1".to_string(),
-            cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-                .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-        };
+        let cluster = support::cluster_config();
         let mock = MockAiServer::start().await;
         let cache = Arc::new(AccountCache::new(
             control.clone(),
@@ -417,10 +412,7 @@ async fn foreign_session_cookie_on_demo_host_degrades_to_visitor() {
         // EVERY subdomain — including the demo's.
         let alpha = provision_account_with_policy(
             &h.control,
-            &ClusterConfig {
-                cluster_id: "test-cluster-1".to_string(),
-                cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL").expect("cluster url"),
-            },
+            &support::cluster_config(),
             &ManagedKeys::Disabled,
             NewAccount {
                 email: "alpha@example.com".to_string(),

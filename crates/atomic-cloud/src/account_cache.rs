@@ -71,7 +71,7 @@
 //! # Load coalescing
 //!
 //! Concurrent `get_or_load` calls for the same account must not build two
-//! managers (each build opens a pool and replays the migration check). A
+//! managers (each build opens a pool and re-verifies the schema). A
 //! per-account async mutex serializes builders: the first caller takes the
 //! account's build permit and loads; coalesced callers wait on the same
 //! permit and find the finished entry when they acquire it. Failures are
@@ -117,7 +117,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use atomic_core::{DatabaseManager, PgPoolConfig, ProviderConfig};
+use atomic_core::{DatabaseManager, PgOpenOptions, PgPoolConfig, PgSchemaPolicy, ProviderConfig};
 use atomic_server::state::ServerEvent;
 use tokio::sync::{broadcast, Mutex};
 
@@ -804,7 +804,11 @@ impl AccountCache {
             return Err(CloudError::InvalidDatabaseName(db_name));
         }
 
-        let tenant_url = self.cluster.tenant_db_url(&db_name)?;
+        // The data-plane route: through the transaction pooler when one is
+        // configured (ClusterConfig docs). Everything this manager does must
+        // therefore be transaction-pooling safe — which is why the open
+        // below verifies the schema instead of migrating it.
+        let tenant_url = self.cluster.tenant_serving_url(&db_name)?;
 
         // Resolve the account's provider config from the control plane —
         // ALWAYS an explicit Some (module docs: the settings-fallback path
@@ -839,14 +843,21 @@ impl AccountCache {
             idle_timeout: Some(self.config.tenant_pool_idle_timeout),
             ..PgPoolConfig::from_env()
         };
-        // The manager open re-checks migrations and the default-KB seed on
-        // every call; for an already-provisioned tenant both are no-op
-        // reads. The data-dir argument is unused on the Postgres path.
-        let manager = DatabaseManager::new_postgres_with_pool_and_provider(
+        // Verify, never migrate: tenant schema belongs to the provisioning
+        // path and the fleet runner/reaper, which migrate over the direct
+        // route under a session advisory lock — a lock a transaction pooler
+        // can strand (DEPLOY.md §6). A tenant whose schema lags fails the
+        // open with `SchemaBehind`; CloudAuth and the dispatcher's migration
+        // hold already keep traffic off such tenants until they're stamped.
+        // The data-dir argument is unused on the Postgres path.
+        let manager = DatabaseManager::new_postgres_with_options(
             ".",
             &tenant_url,
-            pool_config,
-            Some(provider_config),
+            PgOpenOptions {
+                pool: pool_config,
+                provider_config: Some(provider_config),
+                schema: PgSchemaPolicy::RequireCurrent,
+            },
         )
         .await
         .map_err(CloudError::core("opening tenant database manager"))?;

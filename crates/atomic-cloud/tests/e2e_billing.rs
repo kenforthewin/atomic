@@ -85,11 +85,7 @@ impl Harness {
         .expect("connect control plane");
         control.initialize().await.expect("migrate control plane");
 
-        let cluster = ClusterConfig {
-            cluster_id: "test-cluster-1".to_string(),
-            cluster_url: std::env::var("ATOMIC_TEST_DATABASE_URL")
-                .expect("with_control_db verified ATOMIC_TEST_DATABASE_URL"),
-        };
+        let cluster = support::cluster_config();
 
         // Billing wired with a scripted provider (so the webhook + routes are
         // enabled) and a real signing secret, plus the pro price mapping the
