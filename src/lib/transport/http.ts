@@ -1,4 +1,4 @@
-import type { Transport, HttpTransportConfig } from './types';
+import type { Transport, HttpTransportConfig, InvokeOptions } from './types';
 import { COMMAND_MAP } from './command-map';
 import { normalizeServerEvent } from './event-normalizer';
 import { parseCloudGuardError } from '../cloudErrors';
@@ -217,7 +217,7 @@ export class HttpTransport implements Transport {
     return this.connected;
   }
 
-  async invoke<T>(command: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T> {
+  async invoke<T>(command: string, args?: Record<string, unknown>, options?: InvokeOptions): Promise<T> {
     if (this.authExpired) {
       throw new Error('Authentication expired. Please reconnect with a valid token.');
     }

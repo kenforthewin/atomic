@@ -9,7 +9,6 @@ describe('HttpTransport cancellation', () => {
       init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
     })));
     const transport = new HttpTransport({ baseUrl: 'http://localhost', authToken: 'test' });
-    (transport as unknown as { connected: boolean }).connected = true;
     const controller = new AbortController();
 
     const request = transport.invoke('search_global_keyword', { query: 'fictional' }, { signal: controller.signal });

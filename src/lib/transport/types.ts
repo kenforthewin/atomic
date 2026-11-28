@@ -1,5 +1,11 @@
+/** Per-call options for {@link Transport.invoke}. */
+export interface InvokeOptions {
+  /** Cancels the request; the pending `invoke` rejects with an `AbortError`. */
+  signal?: AbortSignal;
+}
+
 export interface Transport {
-  invoke<T>(command: string, args?: Record<string, unknown>, options?: { signal?: AbortSignal }): Promise<T>;
+  invoke<T>(command: string, args?: Record<string, unknown>, options?: InvokeOptions): Promise<T>;
   subscribe<T>(event: string, callback: (payload: T) => void): () => void;
   connect(): Promise<void>;
   disconnect(): void;
