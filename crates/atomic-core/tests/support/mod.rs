@@ -200,6 +200,75 @@ pub async fn pending_pipeline_job_count(core: &AtomicCore) -> i64 {
     }
 }
 
+/// Rewrite an atom's `updated_at` — for tests of time-windowed predicates
+/// (e.g. the draft scheduler's quiet window) that can't wait out the window.
+pub async fn backdate_atom(core: &AtomicCore, atom_id: &str, updated_at: &str) {
+    if core.database().is_some() {
+        let conn = rusqlite::Connection::open(core.db_path()).expect("open sqlite db");
+        conn.execute(
+            "UPDATE atoms SET updated_at = ?1 WHERE id = ?2",
+            [updated_at, atom_id],
+        )
+        .expect("backdate atom");
+    } else {
+        #[cfg(feature = "postgres")]
+        {
+            use sqlx::postgres::PgPoolOptions;
+            let url =
+                std::env::var("ATOMIC_TEST_DATABASE_URL").expect("ATOMIC_TEST_DATABASE_URL unset");
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&url)
+                .await
+                .expect("connect backdate pool");
+            sqlx::query("UPDATE atoms SET updated_at = $1 WHERE id = $2")
+                .bind(updated_at)
+                .bind(atom_id)
+                .execute(&pool)
+                .await
+                .expect("backdate atom");
+        }
+        #[cfg(not(feature = "postgres"))]
+        panic!("Postgres backend reached without postgres feature");
+    }
+}
+
+/// Expire the lease on every `running` row of `task_id` — stands in for
+/// waiting out a crashed worker's lease.
+pub async fn expire_task_run_leases(core: &AtomicCore, task_id: &str) {
+    const LONG_AGO: &str = "2000-01-01T00:00:00+00:00";
+    if core.database().is_some() {
+        let conn = rusqlite::Connection::open(core.db_path()).expect("open sqlite db");
+        conn.execute(
+            "UPDATE task_runs SET lease_until = ?1 WHERE task_id = ?2 AND state = 'running'",
+            [LONG_AGO, task_id],
+        )
+        .expect("expire leases");
+    } else {
+        #[cfg(feature = "postgres")]
+        {
+            use sqlx::postgres::PgPoolOptions;
+            let url =
+                std::env::var("ATOMIC_TEST_DATABASE_URL").expect("ATOMIC_TEST_DATABASE_URL unset");
+            let pool = PgPoolOptions::new()
+                .max_connections(1)
+                .connect(&url)
+                .await
+                .expect("connect lease pool");
+            sqlx::query(
+                "UPDATE task_runs SET lease_until = $1 WHERE task_id = $2 AND state = 'running'",
+            )
+            .bind(LONG_AGO)
+            .bind(task_id)
+            .execute(&pool)
+            .await
+            .expect("expire leases");
+        }
+        #[cfg(not(feature = "postgres"))]
+        panic!("Postgres backend reached without postgres feature");
+    }
+}
+
 // ==================== Pipeline completion awaiter ====================
 
 /// Event channel returned to a test so it can await specific pipeline

@@ -10,10 +10,13 @@
 
 mod support;
 
+use atomic_core::pipeline_task::DraftPipelineTask;
+use atomic_core::scheduler::ScheduledTask;
 use atomic_core::{AtomicCore, CreateAtomRequest, EmbeddingEvent, UpdateAtomRequest};
 use support::{
-    await_pipeline, chunk_ids_for_atom, event_collector, open_bare, pending_pipeline_job_count,
-    setup_core, Backend, EventRx, MockAiServer, EDGE_SIMILARITY_THRESHOLD,
+    await_pipeline, backdate_atom, chunk_ids_for_atom, event_collector, expire_task_run_leases,
+    open_bare, pending_pipeline_job_count, setup_core, Backend, EventRx, MockAiServer,
+    EDGE_SIMILARITY_THRESHOLD,
 };
 
 #[tokio::test]
@@ -752,6 +755,174 @@ async fn run_draft_save_then_finalize(backend: Backend) {
         finalized.tags.iter().any(|t| t.name == "Biology"),
         "finalized draft should have fresh biology tag: {:?}",
         finalized.tags
+    );
+}
+
+// ==================== Draft scheduler due-ness ====================
+
+#[tokio::test]
+async fn draft_pipeline_is_due_only_with_work_sqlite() {
+    run_draft_pipeline_is_due_only_with_work(Backend::Sqlite).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn draft_pipeline_is_due_only_with_work_postgres() {
+    if std::env::var("ATOMIC_TEST_DATABASE_URL").is_err() {
+        eprintln!(
+            "draft_pipeline_is_due_only_with_work_postgres: skipping (ATOMIC_TEST_DATABASE_URL not set)"
+        );
+        return;
+    }
+    run_draft_pipeline_is_due_only_with_work(Backend::Postgres).await;
+}
+
+/// The draft scheduler is due only when a run would find work. Its old
+/// bare 60s interval made every database due every minute; hosts that poll
+/// many databases (the cloud dispatcher) read that as "every tenant is
+/// busy" and held every tenant's connection pool open at once.
+///
+/// The task has never run here, so the interval gate is open throughout —
+/// every `false` below is the work gate's doing.
+async fn run_draft_pipeline_is_due_only_with_work(backend: Backend) {
+    let mock = MockAiServer::start().await;
+    let handle = setup_core(backend, &mock.base_url())
+        .await
+        .expect("test harness setup");
+    let core = &handle.core;
+    let task = DraftPipelineTask;
+
+    // Fully processed atoms are not work.
+    let atom_id = create_and_await(core, "quantum mechanics particles waves atomic scales").await;
+    assert!(
+        !task.is_due(core).await,
+        "a database with no drafts must not be due just because the interval elapsed"
+    );
+
+    // A fresh draft belongs to the foreground client until its quiet
+    // window passes.
+    core.update_atom_content_only(
+        &atom_id,
+        UpdateAtomRequest {
+            content: "biology cells organisms dna evolution".to_string(),
+            source_url: None,
+            published_at: None,
+            tag_ids: None,
+        },
+    )
+    .await
+    .expect("draft save");
+    assert!(
+        !task.is_due(core).await,
+        "a draft inside its quiet window is not yet the scheduler's"
+    );
+
+    // Past the window, it is.
+    let quiet_since = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+    backdate_atom(core, &atom_id, &quiet_since).await;
+    assert!(
+        task.is_due(core).await,
+        "a draft past its quiet window must make the task due"
+    );
+
+    // Once a job is queued for it, the draft belongs to the ledger. (With
+    // inline execution off, the draft sweep only enqueues — exactly the
+    // state a dispatcher-driven host leaves behind.)
+    core.set_inline_pipeline(false);
+    core.process_pending_embeddings_due(chrono::Utc::now(), |_| {})
+        .await
+        .expect("enqueue draft");
+    assert_eq!(pending_pipeline_job_count(core).await, 1);
+    assert!(
+        !task.is_due(core).await,
+        "with inline execution off, a queued job is the host's to drain, not a draft"
+    );
+
+    // …which this core drains itself when it runs its own pipeline.
+    core.set_inline_pipeline(true);
+    assert!(
+        task.is_due(core).await,
+        "with inline execution on, a due queued job makes the task due (run processes it)"
+    );
+}
+
+#[tokio::test]
+async fn crashed_draft_run_resumes_without_drafts_sqlite() {
+    run_crashed_draft_run_resumes_without_drafts(Backend::Sqlite).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn crashed_draft_run_resumes_without_drafts_postgres() {
+    if std::env::var("ATOMIC_TEST_DATABASE_URL").is_err() {
+        eprintln!(
+            "crashed_draft_run_resumes_without_drafts_postgres: skipping (ATOMIC_TEST_DATABASE_URL not set)"
+        );
+        return;
+    }
+    run_crashed_draft_run_resumes_without_drafts(Backend::Postgres).await;
+}
+
+/// A work-gated task's trigger can be consumed by the run that then
+/// crashes: the draft sweep enqueues its drafts and the process dies
+/// mid-lease. The task is no longer due (no drafts remain), but the
+/// ledger's unsettled run must still be resumed and settled — otherwise it
+/// sits `running` indefinitely, and hosts that watch the ledger (the cloud
+/// dispatcher keeps any tenant with a non-terminal row hot) never let go.
+async fn run_crashed_draft_run_resumes_without_drafts(backend: Backend) {
+    use atomic_core::models::TaskRunTrigger;
+    use atomic_core::scheduler::runner::{self, DispatchOutcome};
+    use atomic_core::scheduler::{ledger, TaskContext};
+
+    let mock = MockAiServer::start().await;
+    let handle = setup_core(backend, &mock.base_url())
+        .await
+        .expect("test harness setup");
+    let core = &handle.core;
+    let task = DraftPipelineTask;
+
+    // A run claimed and then abandoned mid-lease (dropping the handle stops
+    // its heartbeat and settles nothing), its lease since expired.
+    let claimed = ledger::claim_or_create(
+        core,
+        "draft_pipeline",
+        None,
+        TaskRunTrigger::Schedule,
+        runner::DEFAULT_MAX_ATTEMPTS,
+    )
+    .await
+    .expect("claim")
+    .expect("claim won");
+    drop(claimed);
+    expire_task_run_leases(core, "draft_pipeline").await;
+
+    assert!(!task.is_due(core).await, "no drafts: not due on its own");
+    assert!(
+        runner::should_dispatch(core, &task).await.expect("gate"),
+        "an expired run must be dispatchable even though the task isn't due"
+    );
+
+    let ctx = TaskContext {
+        event_cb: std::sync::Arc::new(|_| {}),
+        embedding_event_cb: std::sync::Arc::new(|_| {}),
+    };
+    let outcome = runner::run_task(core, "default", &task, &ctx)
+        .await
+        .expect("run task");
+    assert!(
+        matches!(outcome, DispatchOutcome::Succeeded),
+        "the reclaimed run executes and settles, got {outcome:?}"
+    );
+    assert!(
+        core.list_runnable_task_runs("draft_pipeline")
+            .await
+            .expect("list runnable")
+            .is_empty(),
+        "nothing left to resume"
+    );
+    assert!(
+        !runner::should_dispatch(core, &task).await.expect("gate"),
+        "settled and draft-free: no longer dispatchable"
     );
 }
 
