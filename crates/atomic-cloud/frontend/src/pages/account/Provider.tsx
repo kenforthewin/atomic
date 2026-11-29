@@ -227,17 +227,21 @@ function ProviderBody({
         </h2>
         <p className="mt-1 text-sm text-text-secondary">
           {isByok
-            ? 'Rotate your key or change models. Your current key is never shown — entering a new one replaces it.'
+            ? 'Change models or rotate your key. Your current key is never shown — leave the key blank to keep it.'
             : 'Use your own OpenRouter or OpenAI-compatible key. It’s validated before it’s stored, and encrypted at rest.'}
         </p>
         <div className="mt-5">
           <ByokForm
-            hasExistingKey={isByok}
+            stored={isByok && provider.provider ? { provider: provider.provider, config } : null}
             catalogue={provider.catalogue}
             onSaved={(result) =>
               onWriteSucceeded(
                 result,
-                isByok ? 'Your provider key was replaced.' : 'Your provider key was saved.',
+                result.status === 'updated'
+                  ? 'Updated your models.'
+                  : isByok
+                    ? 'Your provider key was replaced.'
+                    : 'Your provider key was saved.',
               )
             }
           />
