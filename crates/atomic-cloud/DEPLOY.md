@@ -497,7 +497,6 @@ fast-follows.
 | **PROV-3** | The provision permit is held across a multi-second provision, serializing signups at the concurrency cap. | Tunable: raise `--max-concurrent-provisions` and scale pods for launch spikes. | — |
 | **MIG-2** | Restore stamps `last_migrated_version` at the binary target, not the dump's version → can skip migrations. | Operator-mediated and rare (nightly backups are near-current). | Stamp the dump's actual version and let the reaper re-migrate. |
 | **MIG-3** | Tenant migrations 003/005/008 omit their own `schema_version` insert. | Benign today (022 writes its row; all three are idempotent). | Add the missing inserts + a lint assertion. |
-| **DASH-2** | The managed-models LLM list is a hand-maintained mirror of the server constant. | Lists match today. | Add a CI drift assertion, or render the picker from the API. |
 | **DASH-3** | The suspended hold screen is a dead-end when `upgrade_url` is null. | Confirm the server always populates `upgrade_url`. | Add a `/account/billing`/support fallback. |
 | **PRODCLOUD-2** | An onboarding-completion write is blocked by `billing_write_guard` for a returning `read_only` tenant → the wizard re-loops. | Not reachable at first run (trial = active). | Exempt `onboarding_completed` from the write guard. |
 

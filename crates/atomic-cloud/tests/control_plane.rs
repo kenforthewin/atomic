@@ -368,3 +368,125 @@ fn reserved_subdomain_lookup() {
         );
     }
 }
+
+/// Migration 023 moves managed accounts off retired agentic models. It
+/// rewrites stored customer configuration, so pin all three of its promises:
+/// managed rows on a retired id move to the successor and nothing else in the
+/// row changes; BYOK rows and rows already on a current model are untouched;
+/// and exactly the moved accounts get their provider generation bumped (the
+/// signal a running pod needs to drop its cached config).
+#[tokio::test]
+async fn migration_023_moves_managed_accounts_off_retired_models() {
+    with_control_db(
+        "migration_023_moves_managed_accounts_off_retired_models",
+        |url| async move {
+            let control = ControlPlane::connect(
+                &url,
+                atomic_cloud::control_plane::DEFAULT_CONTROL_POOL_MAX_CONNECTIONS,
+            )
+            .await
+            .expect("connect-or-create");
+            control.initialize().await.expect("run migrations");
+
+            // (account, origin, llm_model before, llm_model after, generation bumped)
+            let cases = [
+                (
+                    "default",
+                    "managed",
+                    "openai/gpt-5-mini",
+                    "openai/gpt-6-luna",
+                    true,
+                ),
+                (
+                    "sonnet",
+                    "managed",
+                    "anthropic/claude-sonnet-5",
+                    "anthropic/claude-sonnet-5.5",
+                    true,
+                ),
+                (
+                    "terra",
+                    "managed",
+                    "openai/gpt-5.6-terra",
+                    "openai/gpt-6.1-terra",
+                    true,
+                ),
+                ("glm", "managed", "z-ai/glm-5.2", "z-ai/glm-5.3", true),
+                (
+                    "kept",
+                    "managed",
+                    "google/gemini-3.1-flash-lite",
+                    "google/gemini-3.1-flash-lite",
+                    false,
+                ),
+                (
+                    "byok",
+                    "user",
+                    "openai/gpt-5-mini",
+                    "openai/gpt-5-mini",
+                    false,
+                ),
+            ];
+            for (account, origin, before, _, _) in cases {
+                sqlx::query(
+                    "INSERT INTO accounts (id, subdomain, email, status, plan) \
+                     VALUES ($1, $1, $1 || '@example.com', 'active', 'free')",
+                )
+                .bind(account)
+                .execute(control.pool())
+                .await
+                .expect("insert account");
+                sqlx::query(
+                    "INSERT INTO provider_credentials \
+                         (account_id, provider, origin, encrypted_key, nonce, \
+                          encryption_version, model_config) \
+                     VALUES ($1, 'openrouter', $2, '\\x00', '\\x00', 1, $3)",
+                )
+                .bind(account)
+                .bind(origin)
+                .bind(serde_json::json!({
+                    "embedding_model": "qwen/qwen3-embedding-8b",
+                    "llm_model": before,
+                    "tagging_model": "openai/gpt-5-nano",
+                }))
+                .execute(control.pool())
+                .await
+                .expect("insert credentials");
+            }
+
+            // Re-run 023 alone against the seeded rows.
+            sqlx::query("DELETE FROM schema_version WHERE version = 23")
+                .execute(control.pool())
+                .await
+                .expect("rewind to before 023");
+            assert_eq!(control.initialize().await.expect("re-run 023"), 1);
+
+            for (account, origin, _, after, bumped) in cases {
+                let (config, generation): (serde_json::Value, i64) = sqlx::query_as(
+                    "SELECT pc.model_config, a.provider_generation \
+                       FROM provider_credentials pc JOIN accounts a ON a.id = pc.account_id \
+                      WHERE pc.account_id = $1",
+                )
+                .bind(account)
+                .fetch_one(control.pool())
+                .await
+                .expect("read back");
+                assert_eq!(
+                    config,
+                    serde_json::json!({
+                        "embedding_model": "qwen/qwen3-embedding-8b",
+                        "llm_model": after,
+                        "tagging_model": "openai/gpt-5-nano",
+                    }),
+                    "{account} ({origin})"
+                );
+                assert_eq!(
+                    generation,
+                    i64::from(bumped),
+                    "{account} ({origin}) generation"
+                );
+            }
+        },
+    )
+    .await;
+}

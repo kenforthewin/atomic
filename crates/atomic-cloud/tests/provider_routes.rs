@@ -24,8 +24,9 @@ use atomic_cloud::{
     configure_cloud_app, issue_token, provision_account, AccountCache, AccountCacheConfig,
     AccountPlane, AccountPlaneConfig, ChatStreamLimiter, CloudAuth, ClusterConfig, ControlPlane,
     FallbackAppState, ManagedKeyConfig, ManagedKeys, NewAccount, ProvisionedAccount, QuotaBilling,
-    Readiness, TenantPlane, TokenScope, DEFAULT_AGENTIC_MODEL, DEFAULT_CHAT_STREAMS_PER_ACCOUNT,
-    FREE_AGENTIC_MODELS, MANAGED_EMBEDDING_MODEL, MANAGED_TAGGING_MODEL, SESSION_COOKIE,
+    Readiness, TenantPlane, TokenScope, AGENTIC_MODELS, DEFAULT_AGENTIC_MODEL,
+    DEFAULT_CHAT_STREAMS_PER_ACCOUNT, MANAGED_EMBEDDING_MODEL, MANAGED_TAGGING_MODEL,
+    SESSION_COOKIE,
 };
 use atomic_core::DatabaseManager;
 use atomic_test_support::MockAiServer;
@@ -493,6 +494,15 @@ async fn managed_signup_embeds_via_control_plane_config_only() {
                 body["model_config"]["embedding_model"],
                 MANAGED_EMBEDDING_MODEL
             );
+            // The managed picker renders from this: the two pinned models and
+            // the plan's agentic list, signup default first.
+            let managed = &body["catalogue"]["managed"];
+            assert_eq!(managed["embedding_model"], MANAGED_EMBEDDING_MODEL);
+            assert_eq!(managed["tagging_model"], MANAGED_TAGGING_MODEL);
+            assert_eq!(
+                managed["agentic_models"][0]["id"], DEFAULT_AGENTIC_MODEL,
+                "{body}"
+            );
             assert_eq!(
                 body["usage"]["limit_usd"], 0.5,
                 "usage from get_key_usage: {body}"
@@ -875,7 +885,7 @@ async fn model_curation_managed_pinned_byok_free() {
             assert_eq!(stored, managed_model_config(&h.managed_mock));
 
             // A curated choice lands; same embedding model, so no warning.
-            let curated = FREE_AGENTIC_MODELS[1];
+            let curated = AGENTIC_MODELS[1].id;
             let resp = h
                 .api(Method::PUT, "alpha", "/api/account/provider/models")
                 .bearer_auth(&token)

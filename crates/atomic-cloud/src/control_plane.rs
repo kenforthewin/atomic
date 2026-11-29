@@ -93,6 +93,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         22,
         include_str!("../migrations/022_deploy_run_skipped_current.sql"),
     ),
+    (
+        23,
+        include_str!("../migrations/023_agentic_model_refresh.sql"),
+    ),
 ];
 
 /// Advisory lock key serializing control-plane migrations. Advisory locks
