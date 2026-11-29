@@ -6,7 +6,7 @@ import { Select } from '../ui/Select';
 import { PasswordField } from '../ui/PasswordField';
 import { Button } from '../ui/Button';
 import { Banner } from '../ui/Banner';
-import { ApiError, saveByokProvider } from '../../lib/api';
+import { ApiError, saveByokProvider, updateModels } from '../../lib/api';
 import type {
   ByokModelConfig,
   ByokProvider,
@@ -14,10 +14,18 @@ import type {
   ProviderWriteResult,
 } from '../../lib/api';
 
+/** The account's active bring-your-own-key row: its provider and stored
+ * model config. Never the key. */
+export interface StoredByok {
+  provider: ByokProvider;
+  config: ByokModelConfig;
+}
+
 interface ByokFormProps {
-  /** Whether a key is already stored for this BYOK provider (rotation vs first
-   * save). Affects copy only — the stored key is never shown either way. */
-  hasExistingKey: boolean;
+  /** The active BYOK row, or `null` while the account runs on the managed
+   * provider. The form opens on it, and a save that leaves the key blank edits
+   * its models in place. */
+  stored: StoredByok | null;
   /** The server's model catalogue — drives the pickers and, crucially, names
    * the *actual* defaults a blank field falls back to. */
   catalogue: ModelCatalogue;
@@ -37,11 +45,19 @@ interface ByokFormProps {
  * - **The stored key is never shown.** This form only ever holds a *new* key
  *   the user is typing; it has no field that could render an existing secret.
  *   Rotation is just submitting a new key.
+ * - **Changing models does not need the key again.** With a key stored, a
+ *   blank key field means "keep it": the save goes to
+ *   `PUT /api/account/provider/models`, which rewrites the active row's model
+ *   config and leaves its key alone. That holds only while the key keeps going
+ *   where it was validated — a different provider or base URL requires a key,
+ *   so a stored secret is never pointed at an endpoint it was not checked
+ *   against.
  * - **Validation is server-side.** The key is verified against the provider
  *   before anything is stored; on failure the server's message is surfaced
  *   verbatim and nothing is saved. Submit is disabled until the form is
- *   minimally valid (a non-empty key, and a base URL for OpenAI-compatible),
- *   so the obvious mistakes never round-trip.
+ *   minimally valid (a key where one is required, and a base URL for
+ *   OpenAI-compatible) and would change something, so the obvious mistakes
+ *   never round-trip.
  *
  * # Why the model fields differ by provider
  *
@@ -63,17 +79,27 @@ interface ByokFormProps {
  * not curate their model choice, so a hard dropdown would remove a freedom the
  * product intends to grant.
  */
-export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) {
-  const [provider, setProvider] = useState<ByokProvider>('openrouter');
+export function ByokForm({ stored, catalogue, onSaved }: ByokFormProps) {
+  const [provider, setProvider] = useState<ByokProvider>(stored?.provider ?? 'openrouter');
   const [apiKey, setApiKey] = useState('');
-  const [embeddingModel, setEmbeddingModel] = useState('');
-  const [llmModel, setLlmModel] = useState('');
-  const [baseUrl, setBaseUrl] = useState('');
+  const [fields, setFields] = useState(() => fieldsFor(provider, stored));
+  const { embeddingModel, llmModel, baseUrl } = fields;
+  const setField = (field: keyof ModelFields) => (value: string) =>
+    setFields((current) => ({ ...current, [field]: value }));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const llmSuggestionsId = useId();
 
   const isOpenRouter = provider === 'openrouter';
+  // The default is the picker's first option; listing it again under its own
+  // name would be two entries doing one thing.
+  const embeddingChoices = useMemo(
+    () =>
+      catalogue.openrouter_embedding_models.filter(
+        (model) => model.id !== catalogue.default_embedding_model,
+      ),
+    [catalogue],
+  );
 
   /** The catalogue's human name for the id a blank OpenRouter field falls back
    * to, so the "use the default" option can say which model that is. */
@@ -84,27 +110,26 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
     return match?.name ?? catalogue.default_embedding_model;
   }, [catalogue]);
 
-  const keyOk = apiKey.trim().length > 0;
   // OpenAI-compatible needs a base URL to function (the server errors without
   // one); OpenRouter has a sensible default.
   const baseUrlOk = isOpenRouter || baseUrl.trim().length > 0;
   // OpenAI-compatible has no default model ids, so blanks would save a config
   // that cannot embed or generate (doc comment above).
   const modelsOk = isOpenRouter || (embeddingModel.trim().length > 0 && llmModel.trim().length > 0);
-  const valid = keyOk && baseUrlOk && modelsOk && !submitting;
 
-  const modelConfig = useMemo<ByokModelConfig>(() => {
-    const config: ByokModelConfig = {};
-    if (embeddingModel.trim()) config.embedding_model = embeddingModel.trim();
-    if (llmModel.trim()) config.llm_model = llmModel.trim();
-    if (provider === 'openai_compat' && baseUrl.trim()) {
-      config.openai_compat_base_url = baseUrl.trim();
-    }
-    if (provider === 'openrouter' && baseUrl.trim()) {
-      config.openrouter_base_url = baseUrl.trim();
-    }
-    return config;
-  }, [embeddingModel, llmModel, baseUrl, provider]);
+  const modelConfig = useMemo(() => toModelConfig(provider, fields, stored), [provider, fields, stored]);
+
+  const keyTyped = apiKey.trim().length > 0;
+  // The stored key can be kept only while it keeps going where it was
+  // validated: same provider, same base URL.
+  const keepsEndpoint =
+    stored?.provider === provider &&
+    modelConfig[BASE_URL_KEY[provider]] === stored.config[BASE_URL_KEY[provider]];
+  // Without a new key the save rewrites the active row's models and leaves
+  // its key alone — so it needs a model change to make.
+  const savesModelsOnly = keepsEndpoint && !keyTyped;
+  const modelsChanged = keepsEndpoint && !sameModelConfig(modelConfig, stored.config);
+  const valid = (keyTyped || modelsChanged) && baseUrlOk && modelsOk && !submitting;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -112,11 +137,9 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
     setError(null);
     setSubmitting(true);
     try {
-      const result = await saveByokProvider({
-        provider,
-        api_key: apiKey.trim(),
-        model_config: modelConfig,
-      });
+      const result = savesModelsOnly
+        ? await updateModels({ ...modelConfig })
+        : await saveByokProvider({ provider, api_key: apiKey.trim(), model_config: modelConfig });
       // Clear the typed key from memory on success.
       setApiKey('');
       onSaved(result);
@@ -147,13 +170,10 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
         onChange={(v) => {
           setProvider(v);
           setError(null);
-          // Model ids are provider-namespaced, so a value carried across the
-          // switch is always wrong — and worse than wrong for the embedding
-          // field, whose OpenRouter form is a <select>: a held-over free-text
-          // id isn't among the options, so the control would render blank
-          // while still submitting the stale value.
-          setEmbeddingModel('');
-          setLlmModel('');
+          // Model ids and base URLs are provider-specific, so a value carried
+          // across the switch is always wrong. Start over from what is stored
+          // for the chosen provider — blank unless it is the active one.
+          setFields(fieldsFor(v, stored));
         }}
         disabled={submitting}
         segments={[
@@ -183,7 +203,7 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
           inputMode="url"
           placeholder="https://your-endpoint.example/v1"
           value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
+          onChange={(e) => setField('baseUrl')(e.target.value)}
           disabled={submitting}
           required
           help="The OpenAI-compatible API endpoint your key authenticates against."
@@ -191,7 +211,7 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
       )}
 
       <PasswordField
-        label={hasExistingKey ? 'New API key' : 'API key'}
+        label={stored ? 'New API key' : 'API key'}
         placeholder={isOpenRouter ? 'sk-or-…' : 'sk-…'}
         value={apiKey}
         onChange={(e) => {
@@ -199,13 +219,15 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
           if (error) setError(null);
         }}
         disabled={submitting}
-        required
+        required={!keepsEndpoint}
         help={
-          hasExistingKey
-            ? 'Entering a new key replaces the stored one. The current key is never shown.'
-            : isOpenRouter
-              ? 'Get a key at openrouter.ai/keys. Validated before it’s stored.'
-              : 'Validated against your endpoint before it’s stored.'
+          keepsEndpoint
+            ? 'Leave blank to keep your current key. Entering a new one replaces it; the current key is never shown.'
+            : stored
+              ? 'A different provider or endpoint needs its own key. Validated before it’s stored.'
+              : isOpenRouter
+                ? 'Get a key at openrouter.ai/keys. Validated before it’s stored.'
+                : 'Validated against your endpoint before it’s stored.'
         }
       />
 
@@ -233,15 +255,17 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
             <Select
               label="Embedding model"
               value={embeddingModel}
-              onChange={(e) => setEmbeddingModel(e.target.value)}
+              onChange={(e) => setField('embeddingModel')(e.target.value)}
               disabled={submitting}
               options={[
                 { value: '', label: `Atomic’s default — ${defaultEmbeddingLabel}` },
-                // The default is already the first option; listing it again
-                // under its own name would be two entries doing one thing.
-                ...catalogue.openrouter_embedding_models
-                  .filter((model) => model.id !== catalogue.default_embedding_model)
-                  .map((model) => ({ value: model.id, label: model.name })),
+                ...embeddingChoices.map((model) => ({ value: model.id, label: model.name })),
+                // A stored id the catalogue does not list (or the default,
+                // stored by name) still has to be an option, or the control
+                // would render blank while submitting it.
+                ...(embeddingModel && !embeddingChoices.some((m) => m.id === embeddingModel)
+                  ? [{ value: embeddingModel, label: embeddingModel }]
+                  : []),
               ]}
               // Unconditional: a cloud account always arrives here with an
               // existing corpus (it starts on the managed key), so switching
@@ -254,7 +278,7 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
               label="Embedding model"
               placeholder="text-embedding-3-small"
               value={embeddingModel}
-              onChange={(e) => setEmbeddingModel(e.target.value)}
+              onChange={(e) => setField('embeddingModel')(e.target.value)}
               disabled={submitting}
               required
             />
@@ -264,7 +288,7 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
             list={llmSuggestionsId}
             placeholder={isOpenRouter ? catalogue.default_llm_model : 'your-llm'}
             value={llmModel}
-            onChange={(e) => setLlmModel(e.target.value)}
+            onChange={(e) => setField('llmModel')(e.target.value)}
             disabled={submitting}
             required={!isOpenRouter}
             help="Powers wiki synthesis, chat, and reports. Any model your key can reach."
@@ -288,12 +312,86 @@ export function ByokForm({ hasExistingKey, catalogue, onSaved }: ByokFormProps) 
 
       <div className="flex items-center gap-3">
         <Button type="submit" disabled={!valid} loading={submitting}>
-          {submitting ? 'Validating…' : hasExistingKey ? 'Replace key' : 'Save & validate'}
+          {savesModelsOnly
+            ? submitting
+              ? 'Saving…'
+              : 'Save models'
+            : submitting
+              ? 'Validating…'
+              : stored
+                ? 'Replace key'
+                : 'Save & validate'}
         </Button>
         <p className="text-sm text-text-muted">
-          We’ll verify the key with the provider before storing it.
+          {savesModelsOnly
+            ? 'Your stored key stays as it is.'
+            : 'We’ll verify the key with the provider before storing it.'}
         </p>
       </div>
     </form>
   );
+}
+
+/** The form's editable model settings, as typed. */
+interface ModelFields {
+  embeddingModel: string;
+  llmModel: string;
+  baseUrl: string;
+}
+
+/** Where each provider keeps its base URL in `model_config`. */
+const BASE_URL_KEY = {
+  openrouter: 'openrouter_base_url',
+  openai_compat: 'openai_compat_base_url',
+} as const satisfies Record<ByokProvider, keyof ByokModelConfig>;
+
+/** The stored config as it applies to `provider` — empty unless that is the
+ * active row's provider, since nothing is stored for the other one. */
+function storedConfigFor(provider: ByokProvider, stored: StoredByok | null): ByokModelConfig {
+  return stored?.provider === provider ? stored.config : {};
+}
+
+/** The fields the form opens on for `provider`. */
+function fieldsFor(provider: ByokProvider, stored: StoredByok | null): ModelFields {
+  const config = storedConfigFor(provider, stored);
+  return {
+    embeddingModel: config.embedding_model ?? '',
+    llmModel: config.llm_model ?? '',
+    baseUrl: config[BASE_URL_KEY[provider]] ?? '',
+  };
+}
+
+/**
+ * The `model_config` a save submits. Blank fields are omitted so the server
+ * applies its defaults. Both write routes replace a BYOK row's config
+ * wholesale, so a stored dimension override — which this form has no field
+ * for — is carried through rather than silently dropped.
+ */
+function toModelConfig(
+  provider: ByokProvider,
+  fields: ModelFields,
+  stored: StoredByok | null,
+): ByokModelConfig {
+  const config: ByokModelConfig = {};
+  const embeddingModel = fields.embeddingModel.trim();
+  const llmModel = fields.llmModel.trim();
+  const baseUrl = fields.baseUrl.trim();
+  if (embeddingModel) config.embedding_model = embeddingModel;
+  if (llmModel) config.llm_model = llmModel;
+  if (baseUrl) config[BASE_URL_KEY[provider]] = baseUrl;
+  const dimension = storedConfigFor(provider, stored).embedding_dimension;
+  if (dimension !== undefined) config.embedding_dimension = dimension;
+  return config;
+}
+
+const MODEL_CONFIG_KEYS = [
+  'embedding_model',
+  'llm_model',
+  'openrouter_base_url',
+  'openai_compat_base_url',
+  'embedding_dimension',
+] as const satisfies readonly (keyof ByokModelConfig)[];
+
+function sameModelConfig(a: ByokModelConfig, b: ByokModelConfig): boolean {
+  return MODEL_CONFIG_KEYS.every((key) => a[key] === b[key]);
 }
