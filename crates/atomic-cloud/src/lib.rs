@@ -116,8 +116,8 @@ pub use chat_streams::{
 pub use control_plane::ControlPlane;
 pub use curated_models::{
     agentic_models_for_plan, merge_managed_model_config, validate_managed_model_config,
-    DEFAULT_AGENTIC_MODEL, FREE_AGENTIC_MODELS, MANAGED_EMBEDDING_MODEL, MANAGED_TAGGING_MODEL,
-    PINNED_EMBEDDING_DIMENSION, PRO_AGENTIC_MODELS,
+    AgenticModel, AGENTIC_MODELS, DEFAULT_AGENTIC_MODEL, MANAGED_EMBEDDING_MODEL,
+    MANAGED_TAGGING_MODEL, PINNED_EMBEDDING_DIMENSION,
 };
 pub use deploy::{
     abandoned_run_threshold, advance_deploy, deploy_run_status, evaluate_policy,

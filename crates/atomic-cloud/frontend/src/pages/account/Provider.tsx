@@ -24,12 +24,8 @@ import { originLabel, providerLabel, readModelConfig } from '../../lib/provider'
  * shell's overview (so the summary card and usage stay in sync).
  */
 export function Provider() {
-  const { overview, reload: reloadOverview } = useAccount();
+  const { reload: reloadOverview } = useAccount();
   const { state, reload: reloadStatus } = useProviderStatus();
-  // Paid plans unlock the premium agentic model list. The server is
-  // authoritative (it re-checks the plan's `premium_models` flag on write);
-  // this only picks which options the managed picker offers.
-  const isPremiumPlan = overview.plan.id !== 'free';
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning'; message: string } | null>(
     null,
   );
@@ -94,7 +90,6 @@ export function Provider() {
       {state.status === 'ready' && (
         <ProviderBody
           provider={state.provider}
-          premiumPlan={isPremiumPlan}
           onWriteSucceeded={onWriteSucceeded}
           onActivateError={(message) => setNotice({ tone: 'warning', message })}
           reloadStatus={reloadStatus}
@@ -107,14 +102,12 @@ export function Provider() {
 
 function ProviderBody({
   provider,
-  premiumPlan,
   onWriteSucceeded,
   onActivateError,
   reloadStatus,
   reloadOverview,
 }: {
   provider: ProviderStatus;
-  premiumPlan: boolean;
   onWriteSucceeded: (result: ProviderWriteResult, fallback: string) => void;
   onActivateError: (message: string) => void;
   reloadStatus: () => void;
@@ -220,7 +213,7 @@ function ProviderBody({
           <div className="mt-5">
             <ManagedModels
               currentLlmModel={config.llm_model ?? null}
-              premium={premiumPlan}
+              catalogue={provider.catalogue.managed}
               onSaved={(result) => onWriteSucceeded(result, 'Updated your managed model.')}
             />
           </div>

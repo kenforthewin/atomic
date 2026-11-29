@@ -11,9 +11,15 @@
 //! - **Tagging is a fixed cheap utility model** ([`MANAGED_TAGGING_MODEL`]) —
 //!   single-shot structured output, seeded platform-owned, not user-selectable.
 //! - **Wiki/chat/reports run on an agentic model the user picks**, from a
-//!   plan-gated list ([`agentic_models_for_plan`]): the free tier gets
-//!   [`FREE_AGENTIC_MODELS`], premium plans unlock [`PRO_AGENTIC_MODELS`] via
-//!   the `premium_models` feature flag on `plans.feature_flags`.
+//!   plan-gated list ([`agentic_models_for_plan`]): one catalogue,
+//!   [`AGENTIC_MODELS`], whose `premium` entries unlock via the
+//!   `premium_models` feature flag on `plans.feature_flags`.
+//!
+//! This module is the **only** place a managed model id is written down. The
+//! dashboard renders its picker from the catalogue the provider status route
+//! serves, so refreshing the list is an edit here plus — when an id is
+//! retired — a control-plane migration moving accounts off it (see
+//! `migrations/023_agentic_model_refresh.sql`).
 //!
 //! [`validate_managed_model_config`] is the enforcement point for **user
 //! writes** to a managed row's `model_config` (the provider-settings routes
@@ -62,47 +68,88 @@ pub const PINNED_EMBEDDING_DIMENSION: usize = 1536;
 /// (the split atomic-core's `ProviderConfig` preserves).
 pub const MANAGED_TAGGING_MODEL: &str = "openai/gpt-5-nano";
 
-/// The **agentic** LLM list for the free tier (wiki, chat, reports). These run
-/// multi-step tool loops, so every entry must be agent-capable — the nano
-/// utility tier belongs on tagging, never here. Kept cheap enough that the
-/// free monthly allowance still buys real usage. The first entry is the signup
-/// default ([`crate::managed_keys::default_managed_model_config`]).
-pub const FREE_AGENTIC_MODELS: &[&str] = &["openai/gpt-5-mini", "google/gemini-3.1-flash-lite"];
+/// One entry in the managed agentic catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgenticModel {
+    /// OpenRouter model id — what is stored as the account's `llm_model`.
+    pub id: &'static str,
+    /// Display name for the dashboard picker.
+    pub label: &'static str,
+    /// Whether the model needs the plan's `premium_models` feature flag.
+    pub premium: bool,
+}
 
-/// The **agentic** LLM list for premium (paid) plans: the free set plus the
-/// higher-quality options paid tiers unlock. Gated by the plan's
-/// `premium_models` feature flag (see [`agentic_models_for_plan`]).
+/// The **agentic** models (wiki, chat, reports) a managed account may pick,
+/// free tier first. These run multi-step tool loops, so every entry must be
+/// agent-capable — the nano utility tier belongs on tagging, never here.
 ///
-/// Curation criteria (refresh 2026-07-12): every entry must do reliable
+/// One list rather than a free list and a premium superset: a model's tier is
+/// a property of the model, and two lists that must agree on their shared
+/// prefix can drift. [`agentic_models_for_plan`] derives a plan's view.
+///
+/// Curation criteria (refresh 2026-11-29): every entry must do reliable
 /// multi-step tool calling on OpenRouter, be served by more than one upstream
 /// (single-provider models have no routing escape hatch when that upstream
 /// degrades), and price such that the plan's monthly AI allowance buys real
-/// usage. Sonnet 5 is the agentic headliner, Terra the OpenAI flagship-class
-/// option, GLM-5.2 the open-weight value pick.
-pub const PRO_AGENTIC_MODELS: &[&str] = &[
-    "openai/gpt-5-mini",
-    "google/gemini-3.1-flash-lite",
-    "anthropic/claude-sonnet-5",
-    "openai/gpt-5.6-terra",
-    "z-ai/glm-5.2",
+/// usage — which is why no frontier-priced model is offered even on premium.
+///
+/// - **Free** entries must stay cheap enough that the free allowance buys real
+///   usage. The **first entry is the signup default**
+///   ([`DEFAULT_AGENTIC_MODEL`]) and must be a free one, so a downgrade never
+///   strands an account on a model it can no longer select.
+/// - **Premium** entries are the higher-quality options paid tiers unlock:
+///   Sonnet the agentic headliner, Terra the OpenAI option, GLM the
+///   open-weight value pick.
+///
+/// **Retiring an id needs a migration.** Curation is enforced on writes only,
+/// so an account already on a retired id keeps running on it but can no longer
+/// see or reselect it. Move those accounts in the same change.
+pub const AGENTIC_MODELS: &[AgenticModel] = &[
+    AgenticModel {
+        id: "openai/gpt-6-luna",
+        label: "GPT-6 Luna",
+        premium: false,
+    },
+    AgenticModel {
+        id: "anthropic/claude-haiku-5.5",
+        label: "Claude Haiku 5.5",
+        premium: false,
+    },
+    AgenticModel {
+        id: "google/gemini-3.1-flash-lite",
+        label: "Gemini 3.1 Flash-Lite",
+        premium: false,
+    },
+    AgenticModel {
+        id: "anthropic/claude-sonnet-5.5",
+        label: "Claude Sonnet 5.5",
+        premium: true,
+    },
+    AgenticModel {
+        id: "openai/gpt-6.1-terra",
+        label: "GPT-6.1 Terra",
+        premium: true,
+    },
+    AgenticModel {
+        id: "z-ai/glm-5.3",
+        label: "GLM-5.3",
+        premium: true,
+    },
 ];
 
-/// The agentic model list a plan may pick from. Premium plans (the
-/// `premium_models` feature flag) get [`PRO_AGENTIC_MODELS`]; everyone else
-/// gets [`FREE_AGENTIC_MODELS`]. The signup default —
-/// `FREE_AGENTIC_MODELS[0]` — is on both, so a downgrade never strands an
-/// account on a model it can no longer select.
-pub fn agentic_models_for_plan(premium: bool) -> &'static [&'static str] {
-    if premium {
-        PRO_AGENTIC_MODELS
-    } else {
-        FREE_AGENTIC_MODELS
-    }
+/// The agentic models a plan may pick from, in catalogue order: premium plans
+/// (the `premium_models` feature flag) get every entry, everyone else the free
+/// ones.
+pub fn agentic_models_for_plan(premium: bool) -> impl Iterator<Item = &'static AgenticModel> {
+    AGENTIC_MODELS
+        .iter()
+        .filter(move |model| premium || !model.premium)
 }
 
-/// The signup-default agentic model (first free-tier entry). Also the value
-/// [`crate::managed_keys::default_managed_model_config`] seeds as `llm_model`.
-pub const DEFAULT_AGENTIC_MODEL: &str = FREE_AGENTIC_MODELS[0];
+/// The signup-default agentic model (the catalogue's first entry). Also the
+/// value [`crate::managed_keys::default_managed_model_config`] seeds as
+/// `llm_model`.
+pub const DEFAULT_AGENTIC_MODEL: &str = AGENTIC_MODELS[0].id;
 
 /// The `model_config` keys a **user** may write on a managed row — the
 /// model selections, and nothing else. This is the user-writable half of
@@ -164,7 +211,9 @@ pub fn validate_managed_model_config(model_config: &Value, premium: bool) -> Res
     }
 
     if let Some(llm) = object.get("llm_model").and_then(Value::as_str) {
-        let allowed = agentic_models_for_plan(premium);
+        let allowed: Vec<&str> = agentic_models_for_plan(premium)
+            .map(|model| model.id)
+            .collect();
         if !allowed.contains(&llm) {
             return Err(format!(
                 "{llm:?} is not available on your plan; choose one of {allowed:?}, \
@@ -236,22 +285,18 @@ mod tests {
 
     #[test]
     fn every_curated_agentic_choice_passes_its_tier() {
-        // Premium plans may pick any pro model; free plans any free model.
-        for model in PRO_AGENTIC_MODELS {
-            let config = json!({ "llm_model": model });
-            assert_eq!(
-                validate_managed_model_config(&config, true),
-                Ok(()),
-                "pro {model}"
-            );
-        }
-        for model in FREE_AGENTIC_MODELS {
-            let config = json!({ "llm_model": model });
-            assert_eq!(
-                validate_managed_model_config(&config, false),
-                Ok(()),
-                "free {model}"
-            );
+        // Each plan may pick exactly the models its view of the catalogue
+        // offers — premium every entry, free the free ones.
+        for premium in [true, false] {
+            for model in agentic_models_for_plan(premium) {
+                let config = json!({ "llm_model": model.id });
+                assert_eq!(
+                    validate_managed_model_config(&config, premium),
+                    Ok(()),
+                    "premium={premium} {}",
+                    model.id
+                );
+            }
         }
         // Partial and empty objects are fine — absent keys fall back to
         // defaults that are themselves curated.
@@ -259,14 +304,30 @@ mod tests {
     }
 
     #[test]
+    fn signup_default_is_a_free_model() {
+        // Every account is seeded on the first entry, whatever its plan, and
+        // a downgrade must never strand an account on it.
+        assert!(!AGENTIC_MODELS[0].premium);
+        assert!(agentic_models_for_plan(false).any(|model| model.id == DEFAULT_AGENTIC_MODEL));
+    }
+
+    #[test]
+    fn catalogue_ids_are_unique() {
+        // The picker renders the list verbatim and keys its options by id.
+        let mut ids: Vec<&str> = AGENTIC_MODELS.iter().map(|model| model.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), AGENTIC_MODELS.len());
+    }
+
+    #[test]
     fn premium_only_model_is_gated_by_tier() {
-        // A model on the pro list but not the free list: rejected for free,
-        // accepted for premium. `z-ai/glm-5.2` is exactly that.
-        let premium_only = PRO_AGENTIC_MODELS
+        // A premium entry: rejected for free, accepted for premium.
+        let premium_only = AGENTIC_MODELS
             .iter()
-            .find(|m| !FREE_AGENTIC_MODELS.contains(m))
-            .expect("pro list must add at least one model over free");
-        let config = json!({ "llm_model": premium_only });
+            .find(|model| model.premium)
+            .expect("the catalogue must offer premium plans something extra");
+        let config = json!({ "llm_model": premium_only.id });
         assert_eq!(validate_managed_model_config(&config, true), Ok(()));
         let err = validate_managed_model_config(&config, false).unwrap_err();
         assert!(err.contains("not available on your plan"), "{err}");
@@ -296,7 +357,7 @@ mod tests {
         // Tagging is platform-owned: a user write naming it is rejected as
         // not-configurable (it isn't in MANAGED_ALLOWED_KEYS), the same guard
         // that blocks base-URL overrides.
-        let config = json!({ "tagging_model": "openai/gpt-5-mini" });
+        let config = json!({ "tagging_model": DEFAULT_AGENTIC_MODEL });
         let err = validate_managed_model_config(&config, true).unwrap_err();
         assert!(err.contains("not configurable"), "{err}");
     }
@@ -328,17 +389,17 @@ mod tests {
         // model stays put.
         let stored = json!({
             "embedding_model": MANAGED_EMBEDDING_MODEL,
-            "llm_model": FREE_AGENTIC_MODELS[0],
+            "llm_model": AGENTIC_MODELS[0].id,
             "tagging_model": MANAGED_TAGGING_MODEL,
             "openrouter_base_url": "http://proxy.internal/api/v1",
         });
-        let submitted = json!({ "llm_model": FREE_AGENTIC_MODELS[1] });
+        let submitted = json!({ "llm_model": AGENTIC_MODELS[1].id });
         let merged = merge_managed_model_config(&stored, &submitted);
         assert_eq!(
             merged,
             json!({
                 "embedding_model": MANAGED_EMBEDDING_MODEL,
-                "llm_model": FREE_AGENTIC_MODELS[1],
+                "llm_model": AGENTIC_MODELS[1].id,
                 "tagging_model": MANAGED_TAGGING_MODEL,
                 "openrouter_base_url": "http://proxy.internal/api/v1",
             })
@@ -350,14 +411,11 @@ mod tests {
         // Empty submission: a no-op. Non-object stored config (never written
         // by us, but the column is JSONB): treated as empty rather than
         // panicking, so the submission alone defines the result.
-        let stored = json!({ "llm_model": FREE_AGENTIC_MODELS[0] });
+        let stored = json!({ "llm_model": AGENTIC_MODELS[0].id });
         assert_eq!(merge_managed_model_config(&stored, &json!({})), stored);
         assert_eq!(
-            merge_managed_model_config(
-                &Value::Null,
-                &json!({ "llm_model": PRO_AGENTIC_MODELS[2] })
-            ),
-            json!({ "llm_model": PRO_AGENTIC_MODELS[2] })
+            merge_managed_model_config(&Value::Null, &json!({ "llm_model": AGENTIC_MODELS[3].id })),
+            json!({ "llm_model": AGENTIC_MODELS[3].id })
         );
     }
 }

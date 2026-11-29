@@ -303,7 +303,7 @@ export interface ProviderStatus {
   /** Managed-key allowance usage, best-effort; `null` for BYOK or on lookup
    * failure. */
   usage: ManagedUsage | null;
-  /** The static model catalogue driving the BYOK pickers. Always present. */
+  /** The model catalogue driving the provider page's pickers. Always present. */
   catalogue: ModelCatalogue;
 }
 
@@ -314,11 +314,35 @@ export interface CatalogueEmbeddingModel {
   context_length: number;
 }
 
+/** One agentic model the managed provider offers this account. */
+export interface ManagedAgenticModel {
+  id: string;
+  label: string;
+}
+
+/**
+ * The managed provider's models (server: `crate::curated_models`). The
+ * embedding and tagging models are platform-pinned and shown read-only; the
+ * account picks only its agentic model.
+ */
+export interface ManagedModelCatalogue {
+  /** Pinned — changing it would invalidate every stored vector. */
+  embedding_model: string;
+  /** Fixed — tagging is a single-shot utility task on a low-cost model. */
+  tagging_model: string;
+  /**
+   * The agentic models (wiki, chat, reports) **this account's plan** may pick,
+   * signup default first. Already plan-filtered by the server, which re-checks
+   * the same list on write, so every entry is a choice that will save.
+   */
+  agentic_models: ManagedAgenticModel[];
+}
+
 /**
  * The model catalogue served on the provider status (server:
- * `byok_model_catalogue`). Served rather than mirrored so model ids live in
- * exactly one place — contrast the managed lists in `./models`, which are still
- * hand-mirrored constants.
+ * `model_catalogue`). Served rather than mirrored so model ids live in exactly
+ * one place and the pickers cannot drift from what the server accepts. The
+ * top-level fields drive the BYOK form; `managed` drives the managed picker.
  */
 export interface ModelCatalogue {
   /**
@@ -340,6 +364,8 @@ export interface ModelCatalogue {
   default_tagging_model: string;
   /** Suggestions only — BYOK model choice is deliberately uncurated. */
   suggested_llm_models: string[];
+  /** The managed provider's models, for this account's plan. */
+  managed: ManagedModelCatalogue;
 }
 
 /** Managed-key allowance usage from the provisioning API. */

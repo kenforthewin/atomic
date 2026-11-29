@@ -2,8 +2,10 @@ import type { AccountOverview, ModelCatalogue } from '../lib/api';
 
 /**
  * The provider status's model catalogue, shaped like the server's
- * `byok_model_catalogue`. The embedding list is already width-filtered by the
- * server, so the fixture carries only valid entries.
+ * `model_catalogue`. The embedding list is already width-filtered and the
+ * managed agentic list already plan-filtered by the server, so the fixture
+ * carries only valid entries. The ids are arbitrary: the dashboard renders
+ * whatever the server names.
  */
 export function modelCatalogue(patch: Partial<ModelCatalogue> = {}): ModelCatalogue {
   return {
@@ -19,7 +21,15 @@ export function modelCatalogue(patch: Partial<ModelCatalogue> = {}): ModelCatalo
     default_embedding_model: 'qwen/qwen3-embedding-8b',
     default_llm_model: 'anthropic/claude-sonnet-5',
     default_tagging_model: 'openai/gpt-5-nano',
-    suggested_llm_models: ['openai/gpt-5-mini', 'anthropic/claude-sonnet-5'],
+    suggested_llm_models: ['example/fast', 'example/capable'],
+    managed: {
+      embedding_model: 'qwen/qwen3-embedding-8b',
+      tagging_model: 'openai/gpt-5-nano',
+      agentic_models: [
+        { id: 'example/fast', label: 'Example Fast' },
+        { id: 'example/capable', label: 'Example Capable' },
+      ],
+    },
     ...patch,
   };
 }

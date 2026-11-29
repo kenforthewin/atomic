@@ -206,8 +206,8 @@ use crate::auth::{CloudAuth, ResolvedTenant};
 use crate::billing::BillingProvider;
 use crate::control_plane::ControlPlane;
 use crate::curated_models::{
-    merge_managed_model_config, validate_managed_model_config, PINNED_EMBEDDING_DIMENSION,
-    PRO_AGENTIC_MODELS,
+    agentic_models_for_plan, merge_managed_model_config, validate_managed_model_config,
+    AGENTIC_MODELS, MANAGED_EMBEDDING_MODEL, MANAGED_TAGGING_MODEL, PINNED_EMBEDDING_DIMENSION,
 };
 use crate::error::CloudError;
 use crate::keyvault::{KeyVault, SecretKey};
@@ -867,17 +867,20 @@ async fn delete_account_route(
 
 // --- Provider settings routes (plan: "Provider management") ----------------
 
-/// The static model catalogue the BYOK picker renders from, carried on the
-/// provider status response (the one payload that form's page already loads,
-/// so the picker costs no extra round-trip).
+/// The model catalogue the provider page's pickers render from, carried on
+/// the provider status response (the one payload that page already loads, so
+/// the pickers cost no extra round-trip).
 ///
-/// Serving it — rather than mirroring it in the frontend — is deliberate. The
-/// managed lists in `frontend/src/lib/models.ts` are hand-mirrored constants
-/// with a documented drift risk; a sixteen-entry embedding registry is far
-/// worse to keep in lockstep by hand, and every value here already exists in
-/// exactly one authoritative place.
+/// Serving it — rather than mirroring it in the frontend — is deliberate:
+/// every value here already exists in exactly one authoritative place, and a
+/// dashboard copy of a model list is a list that drifts.
 ///
-/// Two properties the form depends on:
+/// The top-level keys drive the BYOK form; `managed` drives the managed
+/// picker and is the one part that depends on the account (`premium` — its
+/// plan's `premium_models` flag — selects which agentic models are offered,
+/// the same view [`validate_managed_model_config`] enforces on write).
+///
+/// Two properties the BYOK form depends on:
 ///
 /// - **The embedding list is filtered to [`PINNED_EMBEDDING_DIMENSION`].** A
 ///   config at any other width is rejected before it is stored (the save and
@@ -892,7 +895,7 @@ async fn delete_account_route(
 ///
 /// The embedding registry is OpenRouter's, so the form applies it only to that
 /// provider; an OpenAI-compatible endpoint names its own models.
-fn byok_model_catalogue() -> Value {
+fn model_catalogue(premium: bool) -> Value {
     let embedding_models: Vec<Value> = openrouter_models::get_embedding_models()
         .iter()
         .filter(|model| model.dimension == PINNED_EMBEDDING_DIMENSION)
@@ -904,6 +907,10 @@ fn byok_model_catalogue() -> Value {
             })
         })
         .collect();
+    let agentic_models: Vec<Value> = agentic_models_for_plan(premium)
+        .map(|model| json!({ "id": model.id, "label": model.label }))
+        .collect();
+    let suggested_llm_models: Vec<&str> = AGENTIC_MODELS.iter().map(|model| model.id).collect();
     json!({
         "openrouter_embedding_models": embedding_models,
         "embedding_dimension": PINNED_EMBEDDING_DIMENSION,
@@ -914,15 +921,23 @@ fn byok_model_catalogue() -> Value {
         // the routes deliberately do not curate their model choice
         // (`validate_byok_model_config` checks the key vocabulary, not model
         // ids). The picker offers these and still accepts anything typed.
-        "suggested_llm_models": PRO_AGENTIC_MODELS,
+        "suggested_llm_models": suggested_llm_models,
+        // The managed provider's models: two platform-pinned (shown
+        // read-only) and the agentic list this account's plan may pick from,
+        // signup default first.
+        "managed": {
+            "embedding_model": MANAGED_EMBEDDING_MODEL,
+            "tagging_model": MANAGED_TAGGING_MODEL,
+            "agentic_models": agentic_models,
+        },
     })
 }
 
 /// `GET /api/account/provider`: status only — never the key, never a prefix
 /// (module docs). Managed usage is best-effort decoration: the lookup is
 /// capped at [`USAGE_TIMEOUT`] and any failure renders as `null`, never as
-/// an error response. The static [`byok_model_catalogue`] rides along on both
-/// branches — the form that needs it renders precisely when no provider is
+/// an error response. The [`model_catalogue`] rides along on both branches —
+/// the BYOK form that needs it renders precisely when no provider is
 /// configured yet.
 async fn provider_status_route(req: HttpRequest, state: web::Data<PlaneState>) -> HttpResponse {
     let tenant = match require_account_scope(&req) {
@@ -936,6 +951,7 @@ async fn provider_status_route(req: HttpRequest, state: web::Data<PlaneState>) -
             Ok(credentials) => credentials,
             Err(e) => return provider_state_error(account_id, "reading provider credentials", e),
         };
+    let catalogue = model_catalogue(account_has_premium_models(&state.control, account_id).await);
     let Some(credentials) = credentials else {
         return HttpResponse::Ok().json(json!({
             "configured": false,
@@ -948,7 +964,7 @@ async fn provider_status_route(req: HttpRequest, state: web::Data<PlaneState>) -
             "last_validated_at": Value::Null,
             "last_validation_error": Value::Null,
             "usage": Value::Null,
-            "catalogue": byok_model_catalogue(),
+            "catalogue": catalogue,
         }));
     };
 
@@ -964,7 +980,7 @@ async fn provider_status_route(req: HttpRequest, state: web::Data<PlaneState>) -
         "last_validated_at": credentials.last_validated_at.map(|t| t.to_rfc3339()),
         "last_validation_error": credentials.last_validation_error,
         "usage": usage,
-        "catalogue": byok_model_catalogue(),
+        "catalogue": catalogue,
     }))
 }
 
@@ -1248,7 +1264,8 @@ struct UpdateModelsRequest {
 /// `premium_models` flag on its `plans.feature_flags` (mirrors
 /// [`crate::plans::Plan::feature_enabled`]). A NULL `plan_id`, an unknown plan,
 /// or any read error resolves to `false` (free tier), so the fuller list is
-/// never handed out by accident. Read only on the rare provider-model write.
+/// never handed out by accident. Read on the provider status page and on the
+/// rare provider-model write — never on a data-plane request.
 async fn account_has_premium_models(control: &ControlPlane, account_id: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         "SELECT COALESCE((p.feature_flags->>'premium_models')::boolean, false) \
@@ -1894,7 +1911,7 @@ mod tests {
     /// and the registry does carry wider models (3072, 2560, 1024, 768).
     #[test]
     fn catalogue_offers_only_pinned_width_embedding_models() {
-        let catalogue = byok_model_catalogue();
+        let catalogue = model_catalogue(false);
         let offered = catalogue["openrouter_embedding_models"]
             .as_array()
             .expect("embedding models must be an array");
@@ -1922,7 +1939,7 @@ mod tests {
     /// a different vector space, since both models are the same width.
     #[test]
     fn catalogue_defaults_match_what_an_empty_config_resolves_to() {
-        let catalogue = byok_model_catalogue();
+        let catalogue = model_catalogue(false);
         let resolved = build_provider_config(Provider::OpenRouter, None, &json!({}));
 
         assert_eq!(
@@ -1936,6 +1953,47 @@ mod tests {
             openrouter_models::get_embedding_dimension(resolved.embedding_model()),
             Some(PINNED_EMBEDDING_DIMENSION),
         );
+    }
+
+    /// The managed picker renders `catalogue.managed` verbatim, so it must
+    /// offer exactly what a write from that plan would be allowed to store —
+    /// an option the models route then rejects is a dead option — and it must
+    /// lead with the signup default the picker falls back to.
+    #[test]
+    fn managed_catalogue_offers_exactly_what_the_plan_may_store() {
+        for premium in [false, true] {
+            let catalogue = model_catalogue(premium);
+            let offered: Vec<&str> = catalogue["managed"]["agentic_models"]
+                .as_array()
+                .expect("agentic models must be an array")
+                .iter()
+                .map(|model| {
+                    assert!(model["label"].is_string(), "every entry carries a label");
+                    model["id"].as_str().expect("every entry carries an id")
+                })
+                .collect();
+
+            assert_eq!(
+                offered.first().copied(),
+                Some(crate::curated_models::DEFAULT_AGENTIC_MODEL),
+                "premium={premium}"
+            );
+            for id in &offered {
+                assert_eq!(
+                    validate_managed_model_config(&json!({ "llm_model": id }), premium),
+                    Ok(()),
+                    "premium={premium} offers {id:?}, which its own write would reject",
+                );
+            }
+            for model in AGENTIC_MODELS {
+                assert_eq!(
+                    offered.contains(&model.id),
+                    premium || !model.premium,
+                    "premium={premium} {}",
+                    model.id
+                );
+            }
+        }
     }
 
     /// The provider-write ordering guard: same-account acquisitions
