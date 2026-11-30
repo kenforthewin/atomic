@@ -84,7 +84,7 @@ export function BriefingContent({ content, citations, headingIdByOffset, onCitat
   };
 
   return (
-    <div className="prose prose-invert prose-sm md:prose-base max-w-none text-[var(--color-text-secondary)] [&_p]:leading-relaxed [&_p]:my-3 first:[&_p]:mt-0 last:[&_p]:mb-0 prose-headings:text-lg prose-headings:font-semibold prose-headings:tracking-normal prose-headings:mt-5 prose-headings:mb-2 prose-h4:text-base prose-headings:first:mt-0">
+    <div className="prose prose-sm md:prose-base max-w-none text-[var(--color-text-secondary)] [&_p]:leading-relaxed [&_p]:my-3 first:[&_p]:mt-0 last:[&_p]:mb-0 prose-headings:text-lg prose-headings:font-semibold prose-headings:tracking-normal prose-headings:mt-5 prose-headings:mb-2 prose-h4:text-base prose-headings:first:mt-0">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {content}
       </ReactMarkdown>

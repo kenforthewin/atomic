@@ -40,10 +40,8 @@ const PANES: { id: PaneKind; label: string }[] = [
 const SCROLL_TOP_MARGIN = 72;
 
 const PROSE_CLASSES =
-  'prose prose-invert max-w-none prose-headings:text-[var(--color-text-primary)] ' +
-  'prose-p:text-[var(--color-text-primary)] prose-li:text-[var(--color-text-primary)] ' +
-  'prose-code:text-[var(--color-accent-light)] prose-code:bg-[var(--color-bg-card)] ' +
-  'prose-pre:bg-[var(--color-bg-card)] prose-pre:border prose-pre:border-[var(--color-border)]';
+  'prose max-w-none prose-code:bg-[var(--color-bg-card)] ' +
+  'prose-pre:border prose-pre:border-[var(--color-border)]';
 
 const TOGGLE_BASE = 'rounded border px-2 py-1 text-xs transition-colors ';
 const TOGGLE_ON =
