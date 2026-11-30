@@ -194,7 +194,8 @@ describe('tag tree refetch', () => {
     await store.fetchTags();
 
     expect(useTagsStore.getState().tags[0].children).toHaveLength(200);
-    expect(childFetches().at(-1)).toMatchObject({ offset: 0, limit: 200 });
+    const fetches = childFetches();
+    expect(fetches[fetches.length - 1]).toMatchObject({ offset: 0, limit: 200 });
   });
 
   it('falls back to the pruned children when a child fetch fails', async () => {
