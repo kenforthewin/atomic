@@ -61,6 +61,7 @@ export function TagTree({ onOpenTagSettings }: TagTreeProps = {}) {
   const setSelectedTag = useUIStore(s => s.setSelectedTag);
   const openSearchPalette = useUIStore(s => s.openSearchPalette);
   const expandedTagIds = useUIStore(s => s.expandedTagIds);
+  const expandTagPath = useUIStore(s => s.expandTagPath);
   const fetchAtoms = useAtomsStore(s => s.fetchAtoms);
   const fetchAtomsByTag = useAtomsStore(s => s.fetchAtomsByTag);
 
@@ -176,6 +177,10 @@ export function TagTree({ onOpenTagSettings }: TagTreeProps = {}) {
 
   const handleCreateTag = async () => {
     if (newTagModal.name.trim()) {
+      // Expand the parent first: the store's refetch restores full child lists
+      // for expanded parents only, and a new tag has no atoms yet, so under a
+      // collapsed parent it would be created out of sight.
+      if (newTagModal.parentId) expandTagPath([newTagModal.parentId]);
       await createTag(newTagModal.name.trim(), newTagModal.parentId || undefined);
       setNewTagModal({ isOpen: false, parentId: null, name: '' });
     }

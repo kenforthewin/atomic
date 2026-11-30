@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { getTransport } from '../lib/transport';
 import { cacheKey, readCache, writeCache } from '../lib/cache/idb';
 import { useDatabasesStore } from './databases';
+import { useUIStore } from './ui';
 
 export interface Tag {
   id: string;
@@ -107,14 +108,77 @@ function findTagInTree(nodes: TagWithCount[], tagId: string): TagWithCount | nul
   return null;
 }
 
-/// Fetch the full tag tree from the server and persist it to the IDB cache.
-/// Several mutation endpoints refetch-then-set for the updated tree; this
-/// helper keeps the cache in sync with each of those writes in one place.
-async function fetchAllTagsFresh(): Promise<TagWithCount[]> {
-  const tags = await getTransport().invoke<TagWithCount[]>('get_all_tags');
+function fetchTagChildrenPage(
+  parentId: string,
+  offset: number,
+  limit: number,
+): Promise<PaginatedTagChildren> {
+  return getTransport().invoke<PaginatedTagChildren>('get_tag_children', {
+    parentId,
+    minCount: 0,
+    limit,
+    offset,
+  });
+}
+
+/// Fetch every tag, unpruned. The sidebar tree omits low-count leaf tags (see
+/// `loadTagTree`), which is right for browsing but wrong for anything that
+/// must know whether a tag exists — a picker searching by name, say.
+export function fetchUnprunedTagTree(): Promise<TagWithCount[]> {
+  return getTransport().invoke<TagWithCount[]>('get_all_tags', { minCount: 0 });
+}
+
+/// Fetch the tag tree as the sidebar should show it, and persist the server's
+/// copy to the IDB cache. Every load and every mutation's refetch goes through
+/// here, so the tree is rebuilt the same way each time.
+///
+/// `get_all_tags` returns a *pruned* tree: to keep a large knowledge base's
+/// payload small, the server drops leaf tags with fewer than two atoms and
+/// reports the unpruned count as `children_total`. The full child list is
+/// fetched when a parent is expanded. A refetch must therefore put those
+/// children back, or an expanded parent would lose its low-count children
+/// (and any tag just created under it) while still being marked expanded —
+/// collapsed in appearance, with the next click collapsing it "again".
+async function loadTagTree(previous: TagWithCount[]): Promise<TagWithCount[]> {
+  const pruned = await getTransport().invoke<TagWithCount[]>('get_all_tags');
   const dbId = useDatabasesStore.getState().activeId;
-  if (dbId) void writeCache(cacheKey('tags', dbId), tags);
-  return tags;
+  if (dbId) void writeCache(cacheKey('tags', dbId), pruned);
+  return restoreExpandedChildren(pruned, previous, useUIStore.getState().expandedTagIds);
+}
+
+/// Give every expanded parent in `nodes` its full child list back, walking top
+/// down so a restored child that is itself expanded is restored in turn. Each
+/// parent reloads as many children as it had showing in `previous`, so paging
+/// further into a long list survives a refetch.
+async function restoreExpandedChildren(
+  nodes: TagWithCount[],
+  previous: TagWithCount[],
+  expanded: Record<string, boolean>,
+): Promise<TagWithCount[]> {
+  return Promise.all(
+    nodes.map(async (node) => {
+      let { children, children_total } = node;
+      if (expanded[node.id] && children_total > children.length) {
+        const shown = findTagInTree(previous, node.id)?.children.length ?? 0;
+        try {
+          const page = await fetchTagChildrenPage(
+            node.id,
+            0,
+            Math.max(shown, TAG_CHILDREN_PAGE_SIZE),
+          );
+          children = page.children;
+          children_total = page.total;
+        } catch {
+          // Keep the pruned children: a partial tree beats a failed refresh.
+        }
+      }
+      return {
+        ...node,
+        children: await restoreExpandedChildren(children, previous, expanded),
+        children_total,
+      };
+    }),
+  );
 }
 
 export const useTagsStore = create<TagsStore>((set, get) => ({
@@ -126,7 +190,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
   fetchTags: async () => {
     set({ isLoading: true, error: null });
     try {
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags, isLoading: false });
     } catch (error) {
       set({ error: String(error), isLoading: false });
@@ -146,12 +210,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
 
   fetchTagChildren: async (parentId: string) => {
     try {
-      const result = await getTransport().invoke<PaginatedTagChildren>('get_tag_children', {
-        parentId,
-        minCount: 0,
-        limit: TAG_CHILDREN_PAGE_SIZE,
-        offset: 0,
-      });
+      const result = await fetchTagChildrenPage(parentId, 0, TAG_CHILDREN_PAGE_SIZE);
       set((state) => ({
         tags: replaceChildrenInTree(state.tags, parentId, result.children, result.total),
       }));
@@ -167,12 +226,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
       const offset = parent.children.length;
       if (offset >= parent.children_total) return;
 
-      const result = await getTransport().invoke<PaginatedTagChildren>('get_tag_children', {
-        parentId,
-        minCount: 0,
-        limit: TAG_CHILDREN_PAGE_SIZE,
-        offset,
-      });
+      const result = await fetchTagChildrenPage(parentId, offset, TAG_CHILDREN_PAGE_SIZE);
       set((state) => ({
         tags: appendChildrenInTree(state.tags, parentId, result.children),
       }));
@@ -189,7 +243,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
         parentId: parentId || null,
       });
       // Refetch tags to get updated tree structure
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
       return tag;
     } catch (error) {
@@ -207,7 +261,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
         parentId: parentId || null,
       });
       // Refetch tags to get updated tree structure
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
       return tag;
     } catch (error) {
@@ -221,7 +275,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
     try {
       await getTransport().invoke('delete_tag', { id, recursive: recursive ?? false });
       // Refetch tags to get updated tree structure
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
     } catch (error) {
       set({ error: String(error) });
@@ -233,7 +287,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
     set({ error: null });
     try {
       await getTransport().invoke('set_tag_autotag_target', { id, value });
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
     } catch (error) {
       set({ error: String(error) });
@@ -245,7 +299,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
     set({ error: null });
     try {
       await getTransport().invoke('set_tag_autotag_description', { id, description });
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
     } catch (error) {
       set({ error: String(error) });
@@ -286,7 +340,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
         keepDefaults,
         addCustom,
       });
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags });
       return created;
     } catch (error) {
@@ -300,7 +354,7 @@ export const useTagsStore = create<TagsStore>((set, get) => ({
     try {
       const result = await getTransport().invoke<CompactionResult>('compact_tags');
       // Refetch tags to get updated tree structure
-      const tags = await fetchAllTagsFresh();
+      const tags = await loadTagTree(get().tags);
       set({ tags, isCompacting: false });
       return result;
     } catch (error) {
