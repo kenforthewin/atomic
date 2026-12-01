@@ -204,6 +204,8 @@ impl MetricsHarness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         self.app_handle.stop(false).await;
         self.metrics_handle.stop(false).await;
     }

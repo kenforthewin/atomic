@@ -563,6 +563,8 @@ impl Harness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         self.server.stop(false).await;
     }
 

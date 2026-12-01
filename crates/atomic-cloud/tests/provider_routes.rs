@@ -208,6 +208,8 @@ impl ProviderHarness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         self.handle.stop(false).await;
     }
 

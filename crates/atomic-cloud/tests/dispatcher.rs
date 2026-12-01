@@ -1756,6 +1756,8 @@ impl DispatcherHarness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         self.dispatcher_loop.abort();
         self.server.stop(false).await;
     }
