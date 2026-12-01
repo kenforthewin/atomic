@@ -192,6 +192,8 @@ impl CloudHarness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         self.handle.stop(false).await;
     }
 
@@ -307,9 +309,10 @@ impl CloudHarness {
         resp.json().await.expect("atoms json")
     }
 
-    /// Poll the atom until its embedding pipeline reaches a terminal state,
-    /// so a tenant's background work is provably finished before the test
-    /// asserts on another tenant's stream.
+    /// Poll the atom until its embedding reaches a terminal state, then wait
+    /// for the worker behind it to exit — so a tenant's background work is
+    /// provably finished before the test asserts on another tenant's stream
+    /// or deletes the tenant (`support::pipeline_idle`).
     async fn poll_pipeline_done(&self, tenant: &Tenant, atom_id: &str) {
         let deadline = std::time::Instant::now() + EVENT_DEADLINE;
         loop {
@@ -327,6 +330,10 @@ impl CloudHarness {
             let body: Value = resp.json().await.expect("atom json");
             let status = body["embedding_status"].as_str().unwrap_or("");
             if matches!(status, "complete" | "failed" | "skipped") {
+                assert!(
+                    support::pipeline_idle().await,
+                    "pipeline worker for {atom_id} still running after embedding finished"
+                );
                 return;
             }
             if std::time::Instant::now() >= deadline {

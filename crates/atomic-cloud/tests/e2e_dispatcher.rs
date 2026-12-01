@@ -226,6 +226,8 @@ impl E2eHarness {
     }
 
     async fn stop(self) {
+        // Workers must finish before anything they use goes away.
+        support::pipeline_idle().await;
         if let Some(handle) = self.dispatcher_loop {
             handle.abort();
         }

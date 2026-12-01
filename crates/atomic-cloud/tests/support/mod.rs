@@ -254,8 +254,11 @@ where
         .catch_unwind()
         .await;
 
-    // Tenant databases first (their names live in the control database),
-    // then the control database itself.
+    // A harness waits for its pipeline workers before shutting down; this
+    // catches a test that never got that far (see `pipeline_idle`). Then drop
+    // the tenant databases (their names live in the control database) and
+    // the control database itself.
+    let idle = pipeline_idle().await;
     for tenant in referenced_tenant_dbs(&control_url).await {
         try_drop_database(&base_url, &tenant).await;
     }
@@ -263,6 +266,47 @@ where
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
+    assert!(
+        idle,
+        "{test_name}: pipeline workers were still running {PIPELINE_IDLE_DEADLINE:?} after the \
+         test body returned"
+    );
+}
+
+/// How long [`pipeline_idle`] waits. A worker with its database in place
+/// finishes in milliseconds; this only bounds a genuinely stuck one.
+const PIPELINE_IDLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until no in-process pipeline worker is running; `false` if any still
+/// is after [`PIPELINE_IDLE_DEADLINE`].
+///
+/// Saving an atom spawns a worker that outlives the request: an atom's
+/// `embedding_status` turns terminal while the worker goes on to tagging and
+/// edges, then looks for more work. Workers run under a **process-wide**
+/// permit pool, and every test in a binary shares the process. A worker
+/// still running when its harness shuts down — or when its tenant database
+/// is dropped — does not fail fast: each storage call it has left waits out
+/// the pool's acquire timeout (10 s by default), holding its permit
+/// throughout. Two such workers hold every permit, and the next test's
+/// pipeline cannot start until one gives up, which on a slow runner outlasts
+/// that test's deadline.
+///
+/// So anything about to take a server or a database away from a
+/// possibly-running worker waits here first; with everything still in place a
+/// worker is done in milliseconds. Workers hold a permit for their whole life
+/// and a freed permit passes straight to a queued waiter, so "all permits
+/// free" means no worker is running or about to.
+pub async fn pipeline_idle() -> bool {
+    use atomic_core::executor::{EMBEDDING_BATCH_PERMITS, EMBEDDING_BATCH_SEMAPHORE};
+
+    let deadline = tokio::time::Instant::now() + PIPELINE_IDLE_DEADLINE;
+    while EMBEDDING_BATCH_SEMAPHORE.available_permits() < EMBEDDING_BATCH_PERMITS {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    true
 }
 
 /// Run `body`, then drop `db_name` from the cluster even if `body` panics.
