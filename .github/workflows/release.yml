@@ -25,9 +25,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Pinned: on the macos-26 image (what `macos-latest` became) the
-          # Tauri build script fails replacing the bundled sidecar binary
-          # with "Operation not permitted".
+          # macos-15 is the image the toolchain pin below was verified on. The
+          # image was never the problem; this can go back to `macos-latest`.
           - platform: macos-15
             args: --target universal-apple-darwin
           - platform: ubuntu-22.04
@@ -42,9 +41,18 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
+      # Pinned, not `stable`: tauri-build 2.5.6 finds the target directory by
+      # walking a fixed number of levels up from OUT_DIR, and Cargo's newer
+      # build-directory layout (stable since at least 1.100) adds a level. It
+      # then looks for the sidecar's destination inside `build/`, finds the
+      # `atomic-server` package's build directory there, and fails trying to
+      # delete it as a file ("Operation not permitted" on macOS). Verified:
+      # the same commit builds on 1.98.1 and fails on 1.100.1. Unpin once
+      # tauri-build handles the new layout.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: '1.98.1'
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install dependencies (Ubuntu)
