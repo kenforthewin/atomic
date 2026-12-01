@@ -45,6 +45,39 @@
   animation-name: slide-out-to-right;
 }
 
+/* Rendered markdown (`prose`) takes its colours from the theme tokens.
+ *
+ * The typography plugin colours every element through `--tw-prose-*`
+ * variables, defaulting to a gray scale that only suits a light page; its
+ * `prose-invert` variant swaps in one that only suits a dark page. Neither
+ * follows the active theme, so a component that forgot to override each
+ * element's colour rendered light-on-light (or dark-on-dark) text. Mapping the
+ * variables once means every `prose` block is themed by construction.
+ *
+ * Unlayered on purpose: it must win over the plugin's own `.prose`
+ * declarations, which live in a cascade layer. Declared on the `prose`
+ * element itself, so each `var()` resolves against the nearest theme scope
+ * (including a `[data-reader-theme]` container). */
+.prose {
+  --tw-prose-body: var(--color-text-primary);
+  --tw-prose-headings: var(--color-text-primary);
+  --tw-prose-lead: var(--color-text-secondary);
+  --tw-prose-links: var(--color-text-primary);
+  --tw-prose-bold: var(--color-text-primary);
+  --tw-prose-counters: var(--color-text-secondary);
+  --tw-prose-bullets: var(--color-text-tertiary);
+  --tw-prose-hr: var(--color-border);
+  --tw-prose-quotes: var(--color-text-secondary);
+  --tw-prose-quote-borders: var(--color-accent);
+  --tw-prose-captions: var(--color-text-secondary);
+  --tw-prose-kbd: var(--color-text-primary);
+  --tw-prose-code: var(--color-accent-light);
+  --tw-prose-pre-code: var(--color-text-primary);
+  --tw-prose-pre-bg: var(--color-bg-card);
+  --tw-prose-th-borders: var(--color-border-hover);
+  --tw-prose-td-borders: var(--color-border);
+}
+
 /* Theme Definitions */
 :root {
   /* Obsidian Theme (Default) */

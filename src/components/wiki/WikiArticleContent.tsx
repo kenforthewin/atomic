@@ -289,7 +289,7 @@ export function WikiArticleContent({ content, citations, wikiLinks, relatedTags,
           </div>
           <div className="border-b border-[var(--color-border)] mb-5 mt-4" />
 
-          <div className="prose prose-invert prose-headings:text-[var(--color-text-primary)] prose-h2:border-b prose-h2:border-[var(--color-border)] prose-h2:pb-1.5 prose-h2:mb-3 prose-p:text-[var(--color-text-primary)] prose-p:leading-relaxed prose-a:text-[var(--color-text-primary)] prose-a:underline prose-a:decoration-[var(--color-border-hover)] hover:prose-a:decoration-current prose-strong:text-[var(--color-text-primary)] prose-code:text-[var(--color-accent-light)] prose-code:bg-[var(--color-bg-card)] prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:bg-[var(--color-bg-card)] prose-pre:border prose-pre:border-[var(--color-border)] prose-blockquote:border-l-[var(--color-accent)] prose-blockquote:text-[var(--color-text-secondary)] prose-li:text-[var(--color-text-primary)] prose-hr:border-[var(--color-border)]">
+          <div className="prose prose-h2:border-b prose-h2:border-[var(--color-border)] prose-h2:pb-1.5 prose-h2:mb-3 prose-p:leading-relaxed prose-a:underline prose-a:decoration-[var(--color-border-hover)] hover:prose-a:decoration-current prose-code:bg-[var(--color-bg-card)] prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-pre:border prose-pre:border-[var(--color-border)]">
             <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
               {content}
             </ReactMarkdown>
