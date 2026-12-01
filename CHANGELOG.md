@@ -2,6 +2,17 @@
 
 All notable changes to Atomic are documented here.
 
+## v1.46.0 — 2026-12-01
+
+- Fix tag parents appearing to collapse after creating or deleting a tag (or saving an atom) — expanded tags now keep their full list of children when the tree refreshes
+- Fix the tag picker being unable to find tags with fewer than two atoms unless their parent was expanded in the sidebar, which could also lead to accidental duplicates
+- Fix unreadable text on light themes in canvas previews and citation popovers by tying all rendered markdown colours to the active theme
+- Fix the search palette showing stale results by cancelling in-flight requests when the query changes
+- Fix tab restore reopening onto a hidden base view
+- Improve embedding reliability: provider errors like expired keys or exhausted credit limits now fail fast instead of retrying repeatedly
+- (Cloud) Refresh the managed AI models — GPT-6 Luna is the new default, with Claude Haiku 5.5 and Gemini 3.1 Flash-Lite on every plan and Claude Sonnet 5.5, GPT-6.1 Terra and GLM-5.3 on Pro
+- (Cloud) Allow changing models on a bring-your-own-key provider without re-entering the API key
+
 ## v1.45.0 — 2026-08-09
 
 - Fix auto-tagging, tag merges, and wiki updates silently producing empty results on certain AI providers by moving generative structured calls to prompt-level schema enforcement
