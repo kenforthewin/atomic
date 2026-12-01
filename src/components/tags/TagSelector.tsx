@@ -1,8 +1,8 @@
-import { useState, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Plus } from 'lucide-react';
 import { TagChip } from './TagChip';
 import { Input } from '../ui/Input';
-import { useTagsStore, TagWithCount } from '../../stores/tags';
+import { fetchUnprunedTagTree, useTagsStore, TagWithCount } from '../../stores/tags';
 import { Tag } from '../../stores/atoms';
 
 interface TagSelectorProps {
@@ -104,6 +104,19 @@ function HighlightedText({ text, matchIndices }: { text: string; matchIndices: n
   return <>{parts}</>;
 }
 
+/// Flatten a tag tree for searching. With `excludeAutotagTargets`, the
+/// autotag-category buckets are dropped while their children are kept — a
+/// search for "Topics" returns nothing; "AI" under Topics still shows up.
+function flattenTags(tags: TagWithCount[], excludeAutotagTargets: boolean): Tag[] {
+  return tags.flatMap((tag) => {
+    const self: Tag[] =
+      excludeAutotagTargets && tag.is_autotag_target
+        ? []
+        : [{ id: tag.id, name: tag.name, parent_id: tag.parent_id, created_at: tag.created_at }];
+    return [...self, ...flattenTags(tag.children ?? [], excludeAutotagTargets)];
+  });
+}
+
 export function TagSelector({
   selectedTags,
   onTagsChange,
@@ -121,29 +134,31 @@ export function TagSelector({
     : selectedTags.slice(0, MAX_VISIBLE_TAGS);
   const hiddenSelectedCount = selectedTags.length - MAX_VISIBLE_TAGS;
 
-  // Flatten the tag tree for searching. When `excludeAutotagTargets`
-  // is set, drop the autotag-category buckets from the searchable
-  // list while still descending into their children — a finder
-  // request for "Topics" returns nothing; "AI" under Topics still
-  // shows up normally.
-  const flattenTags = (tags: TagWithCount[]): Tag[] => {
-    return tags.reduce<Tag[]>((acc, tag) => {
-      if (!excludeAutotagTargets || !tag.is_autotag_target) {
-        acc.push({
-          id: tag.id,
-          name: tag.name,
-          parent_id: tag.parent_id,
-          created_at: tag.created_at,
-        });
-      }
-      if (tag.children) {
-        acc.push(...flattenTags(tag.children));
-      }
-      return acc;
-    }, []);
-  };
+  // The store's tree is pruned for the sidebar: low-count leaf tags are left
+  // out until their parent is expanded. A picker searching that tree cannot
+  // find those tags, and would offer to create one that already exists. So
+  // once the user starts searching, load every tag — and reload whenever the
+  // store's tree changes, which is how a create, rename or delete shows up.
+  const isSearching = inputValue.trim().length > 0;
+  const [everyTag, setEveryTag] = useState<TagWithCount[] | null>(null);
+  useEffect(() => {
+    if (!isSearching) return;
+    let stale = false;
+    fetchUnprunedTagTree()
+      // Failing that, the sidebar's tree is the best list there is.
+      .catch(() => tags)
+      .then((tree) => {
+        if (!stale) setEveryTag(tree);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [isSearching, tags]);
 
-  const allTags = flattenTags(tags);
+  const allTags = useMemo(
+    () => flattenTags(everyTag ?? tags, excludeAutotagTargets),
+    [everyTag, tags, excludeAutotagTargets],
+  );
   const selectedTagIds = new Set(selectedTags.map((t) => t.id));
 
   // Fuzzy filter and sort tags based on input
@@ -194,9 +209,12 @@ export function TagSelector({
     }
   };
 
+  // Offered only once every tag is known, so a tag that exists but is not in
+  // the sidebar's tree is never created a second time.
   const showCreateOption =
-    inputValue.trim() &&
-    !allTags.some((t) => t.name.toLowerCase() === inputValue.toLowerCase());
+    isSearching &&
+    everyTag !== null &&
+    !allTags.some((t) => t.name.toLowerCase() === inputValue.trim().toLowerCase());
 
   return (
     <div className="space-y-2">
