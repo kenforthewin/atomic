@@ -222,10 +222,10 @@ jobs:
         shell: bash
         run: |
           mkdir -p openapi-site
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           ATOMIC_OPENAPI_VERSION="$version" \
             cargo run -p atomic-server --bin export-openapi -- openapi-site/openapi.json
-          cp openapi-site/openapi.json "openapi-site/${GITHUB_REF_NAME}.json"
+          cp openapi-site/openapi.json "openapi-site/${RELEASE_TAG}.json"
           cat > openapi-site/index.html <<'HTML'
           <!doctype html>
           <html lang="en">
@@ -244,7 +244,7 @@ jobs:
       - name: Upload OpenAPI JSON to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${GITHUB_REF_NAME}" openapi-site/openapi.json --clobber
+        run: gh release upload "${RELEASE_TAG}" openapi-site/openapi.json --clobber
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
