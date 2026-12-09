@@ -18,7 +18,8 @@ pgvector = { version = "0.4", features = ["sqlx"], optional = true }
 log = { version = "0.4", optional = true }
 
 # Async
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "io-util"] }
+tempfile = "3"
 async-trait = "0.1"
 futures = "0.3"
 
@@ -70,7 +71,6 @@ openapi = ["utoipa"]
 postgres = ["sqlx", "pgvector", "log"]
 
 [dev-dependencies]
-tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 # test-util is required for #[tokio::test(start_paused = true)] so retry/backoff

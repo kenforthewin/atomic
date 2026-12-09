@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Button } from '../ui/Button';
 import { StepIndicator } from './StepIndicator';
@@ -18,6 +19,7 @@ interface OnboardingWizardProps {
 
 export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   const [state, dispatch] = useOnboardingState();
+  const [providerSaveError, setProviderSaveError] = useState(false);
   const setSetting = useSettingsStore(s => s.setSetting);
   const testOpenRouterConnection = useSettingsStore(s => s.testOpenRouterConnection);
   const configureAutotagTargets = useTagsStore(s => s.configureAutotagTargets);
@@ -37,17 +39,18 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         return getTransport().isConnected();
       }
       case 'ai-provider': {
+        if (state.useClaudeCode && !state.claudeCodeSignedIn) return false;
         if (state.provider === 'openrouter') {
           return state.testResult === 'success';
         }
         if (state.provider === 'openai_compat') {
           return state.openaiCompatStatus === 'connected'
             && !!state.openaiCompatEmbeddingModel
-            && !!state.openaiCompatLlmModel;
+            && (state.useClaudeCode || !!state.openaiCompatLlmModel);
         }
         return state.ollamaStatus === 'connected'
           && !!state.embeddingModel
-          && !!state.taggingModel;
+          && (state.useClaudeCode || !!state.taggingModel);
       }
       default:
         return true; // Optional steps always allow proceeding
@@ -57,33 +60,38 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
   // Save AI provider settings before moving to step 3+
   const saveProviderSettings = async () => {
     try {
-      await setSetting('provider', state.provider);
+      setProviderSaveError(false);
 
       if (state.provider === 'openrouter') {
         await setSetting('openrouter_api_key', state.apiKey);
         await setSetting('embedding_model', state.embeddingModel);
-        await setSetting('tagging_model', state.taggingModel);
-        await setSetting('wiki_model', state.wikiModel);
-        await setSetting('chat_model', state.chatModel);
+        if (!state.useClaudeCode) await setSetting('tagging_model', state.taggingModel);
+        if (!state.useClaudeCode) await setSetting('wiki_model', state.wikiModel);
+        if (!state.useClaudeCode) await setSetting('chat_model', state.chatModel);
       } else if (state.provider === 'ollama') {
         await setSetting('ollama_host', state.ollamaHost);
         await setSetting('ollama_embedding_model', state.embeddingModel);
-        await setSetting('ollama_llm_model', state.taggingModel);
-        await setSetting('ollama_context_length', state.ollamaContextLength);
+        if (!state.useClaudeCode) await setSetting('ollama_llm_model', state.taggingModel);
+        if (!state.useClaudeCode) await setSetting('ollama_context_length', state.ollamaContextLength);
         await setSetting('ollama_timeout_secs', state.ollamaTimeoutSecs);
       } else if (state.provider === 'openai_compat') {
         await setSetting('openai_compat_base_url', state.openaiCompatBaseUrl);
         await setSetting('openai_compat_api_key', state.openaiCompatApiKey);
         await setSetting('openai_compat_embedding_model', state.openaiCompatEmbeddingModel);
         await setSetting('openai_compat_embedding_dimension', state.openaiCompatEmbeddingDimension);
-        await setSetting('openai_compat_llm_model', state.openaiCompatLlmModel);
-        await setSetting('openai_compat_context_length', state.openaiCompatContextLength);
+        if (!state.useClaudeCode) await setSetting('openai_compat_llm_model', state.openaiCompatLlmModel);
+        if (!state.useClaudeCode) await setSetting('openai_compat_context_length', state.openaiCompatContextLength);
         await setSetting('openai_compat_timeout_secs', state.openaiCompatTimeoutSecs);
       }
 
+      await setSetting('provider', state.provider);
+      await setSetting('llm_provider', state.useClaudeCode ? 'claude_code' : '');
       await setSetting('auto_tagging_enabled', state.autoTaggingEnabled ? 'true' : 'false');
+      return true;
     } catch (e) {
       console.error('Failed to save provider settings:', e);
+      setProviderSaveError(true);
+      return false;
     }
   };
 
@@ -104,7 +112,7 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         }
         dispatch({ type: 'SET_TESTING', value: false });
       }
-      await saveProviderSettings();
+      if (!await saveProviderSettings()) return;
     }
 
     // Save tag categories when leaving the tag-categories step (only if auto-tagging is enabled)
@@ -143,7 +151,14 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
       case 'welcome':
         return <WelcomeStep state={state} dispatch={dispatch} onNext={handleNext} onComplete={onComplete} />;
       case 'ai-provider':
-        return <AIProviderStep state={state} dispatch={dispatch} />;
+        return (
+          <>
+            <AIProviderStep state={state} dispatch={dispatch} />
+            {providerSaveError && (
+              <p role="alert" className="text-sm text-red-500">Could not save AI provider settings. Try again.</p>
+            )}
+          </>
+        );
       case 'tag-categories':
         return <TagCategoriesStep state={state} dispatch={dispatch} />;
       case 'integrations':

@@ -31,7 +31,7 @@ use crate::agent_runtime::{
 use crate::error::AtomicCoreError;
 use crate::models::{AtomWithTags, CitationPolicy, Report};
 use crate::providers::types::{GenerationParams, Message, ToolDefinition};
-use crate::providers::{ProviderConfig, ProviderType};
+use crate::providers::{ProviderConfig};
 use crate::reports::scope::{ContextFilter, TimeWindow};
 use crate::search::{SearchMode, SearchOptions};
 use crate::AtomicCore;
@@ -523,13 +523,13 @@ fn seeded_ledger(report: &Report, source: &[AtomWithTags]) -> CitationLedger {
 async fn resolve_model(core: &AtomicCore) -> Result<(ProviderConfig, String), AtomicCoreError> {
     let settings = core.settings_for_ai().await?;
     let config = ProviderConfig::from_settings(&settings);
-    let model = match config.provider_type {
-        ProviderType::Ollama => config.llm_model().to_string(),
-        ProviderType::OpenAICompat => config.llm_model().to_string(),
-        ProviderType::OpenRouter => settings
+    let model = if config.uses_openrouter_llm() {
+        settings
             .get("wiki_model")
             .cloned()
-            .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string()),
+            .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string())
+    } else {
+        config.llm_model().to_string()
     };
     Ok((config, model))
 }

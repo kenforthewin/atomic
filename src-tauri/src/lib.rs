@@ -274,6 +274,7 @@ pub fn run() {
                 let sidecar_cmd = shell
                     .sidecar("atomic-server")
                     .expect("Failed to create sidecar command")
+                    .env("ATOMIC_ENABLE_CLAUDE_CODE", "1")
                     .args([
                         "--data-dir",
                         app_data_dir.to_str().unwrap(),

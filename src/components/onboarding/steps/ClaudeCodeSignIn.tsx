@@ -4,7 +4,7 @@ import { Button } from '../../ui/Button';
 type AuthAction = 'status' | 'login';
 type AuthStatus = 'not_installed' | 'signed_out' | 'signed_in';
 
-export function ClaudeCodeSignIn() {
+export function ClaudeCodeSignIn({ onSignedIn }: { onSignedIn?: (signedIn: boolean) => void }) {
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [pending, setPending] = useState<AuthAction | null>('status');
   const [error, setError] = useState<string | null>(null);
@@ -14,13 +14,16 @@ export function ClaudeCodeSignIn() {
     setError(null);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      setStatus(await invoke<AuthStatus>('claude_code_auth', { action }));
+      const nextStatus = await invoke<AuthStatus>('claude_code_auth', { action });
+      setStatus(nextStatus);
+      onSignedIn?.(nextStatus === 'signed_in');
     } catch (error) {
+      onSignedIn?.(false);
       setError(typeof error === 'string' ? error : 'Could not check Claude Code sign-in.');
     } finally {
       setPending(null);
     }
-  }, []);
+  }, [onSignedIn]);
 
   useEffect(() => {
     void checkAuth('status');
@@ -29,7 +32,7 @@ export function ClaudeCodeSignIn() {
   return (
     <>
       <p className="text-sm text-[var(--color-text-secondary)]">
-        Claude Code opens your browser for sign-in. You’ll choose Atomic’s AI provider in the next step.
+        Atomic uses your installed Claude Code CLI for chat, wiki, and automatic tags. Sign-in opens in your browser.
       </p>
       <div role="status" className="text-sm text-[var(--color-text-primary)]">
         {pending === 'status' && 'Checking Claude Code sign-in…'}

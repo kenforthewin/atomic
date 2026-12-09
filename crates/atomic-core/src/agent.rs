@@ -17,7 +17,7 @@ use crate::models::{
     AtomWithTags, ChatCitation, ChatMessage, ChatMessageWithContext, ChatToolCall,
 };
 use crate::providers::types::{GenerationParams, Message, MessageRole};
-use crate::providers::{ProviderConfig, ProviderType};
+use crate::providers::{ProviderConfig};
 use crate::storage::StorageBackend;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -270,19 +270,19 @@ fn resolve_chat_model(
 ) -> Result<(ProviderConfig, String), String> {
     let provider_config = ProviderConfig::from_settings(settings);
 
-    if provider_config.provider_type == ProviderType::OpenRouter
+    if provider_config.uses_openrouter_llm()
         && provider_config.openrouter_api_key.is_none()
     {
         return Err("OpenRouter API key not configured. Please set it in Settings.".to_string());
     }
 
-    let model = match provider_config.provider_type {
-        ProviderType::Ollama => provider_config.llm_model().to_string(),
-        ProviderType::OpenAICompat => provider_config.llm_model().to_string(),
-        ProviderType::OpenRouter => settings
+    let model = if provider_config.uses_openrouter_llm() {
+        settings
             .get("chat_model")
             .cloned()
-            .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string()),
+            .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string())
+    } else {
+        provider_config.llm_model().to_string()
     };
 
     Ok((provider_config, model))

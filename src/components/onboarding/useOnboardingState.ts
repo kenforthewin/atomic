@@ -29,6 +29,8 @@ export interface OnboardingState {
 
   // Step 2: AI Provider
   provider: 'openrouter' | 'ollama' | 'openai_compat';
+  useClaudeCode: boolean;
+  claudeCodeSignedIn: boolean;
   apiKey: string;
   embeddingModel: string;
   taggingModel: string;
@@ -93,6 +95,8 @@ export type OnboardingAction =
   | { type: 'SET_TESTING_SERVER'; value: boolean }
   // AI Provider
   | { type: 'SET_PROVIDER'; value: 'openrouter' | 'ollama' | 'openai_compat' }
+  | { type: 'SET_USE_CLAUDE_CODE'; value: boolean }
+  | { type: 'SET_CLAUDE_CODE_SIGNED_IN'; value: boolean }
   | { type: 'SET_API_KEY'; value: string }
   | { type: 'SET_EMBEDDING_MODEL'; value: string }
   | { type: 'SET_TAGGING_MODEL'; value: string }
@@ -144,6 +148,8 @@ const initialState: OnboardingState = {
   serverTestError: null,
   isTestingServer: false,
   provider: 'openrouter',
+  useClaudeCode: false,
+  claudeCodeSignedIn: false,
   apiKey: '',
   embeddingModel: 'openai/text-embedding-3-small',
   taggingModel: 'openai/gpt-4o-mini',
@@ -216,6 +222,10 @@ function reducer(state: OnboardingState, action: OnboardingAction): OnboardingSt
       }
       return base;
     }
+    case 'SET_USE_CLAUDE_CODE':
+      return { ...state, useClaudeCode: action.value, claudeCodeSignedIn: false };
+    case 'SET_CLAUDE_CODE_SIGNED_IN':
+      return { ...state, claudeCodeSignedIn: action.value };
     case 'SET_API_KEY':
       return { ...state, apiKey: action.value, testResult: null, testError: null };
     case 'SET_EMBEDDING_MODEL':

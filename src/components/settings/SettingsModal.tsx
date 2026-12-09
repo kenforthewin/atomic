@@ -21,6 +21,7 @@ import {
 import { Button } from '../ui/Button';
 import { CloudDashboardNotice } from '../ui/CloudDashboardNotice';
 import { MigrateToCloudTab } from './MigrateToCloudTab';
+import { ClaudeCodeSignIn } from '../onboarding/steps/ClaudeCodeSignIn';
 import { CustomSelect } from '../ui/CustomSelect';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
@@ -919,6 +920,12 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
 
   // Provider selection
   const [provider, setProvider] = useState<'openrouter' | 'ollama' | 'openai_compat'>('openrouter');
+  const useClaudeCode = isLocalServer() && settings.llm_provider === 'claude_code';
+  const providerOptions = [
+    { value: 'openrouter', label: 'OpenRouter' },
+    { value: 'ollama', label: 'Ollama' },
+    { value: 'openai_compat', label: 'OpenAI Compatible' },
+  ];
 
   // OpenRouter settings
   const [apiKey, setApiKey] = useState('');
@@ -2023,14 +2030,33 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                       Choose your AI provider
                     </p>
                     <CustomSelect
-                      value={provider}
-                      onChange={(v) => handleProviderChange(v as 'openrouter' | 'ollama' | 'openai_compat')}
-                      options={[
-                        { value: 'openrouter', label: 'OpenRouter' },
-                        { value: 'ollama', label: 'Ollama' },
-                        { value: 'openai_compat', label: 'OpenAI Compatible' },
-                      ]}
+                      value={useClaudeCode ? 'claude_code' : provider}
+                      onChange={async (value) => {
+                        if (value === 'claude_code') {
+                          await autoSave('llm_provider', 'claude_code');
+                        } else {
+                          await handleProviderChange(value as typeof provider);
+                          if (useClaudeCode) await autoSave('llm_provider', '');
+                        }
+                      }}
+                      options={isLocalServer()
+                        ? [...providerOptions, { value: 'claude_code', label: 'Claude Code' }]
+                        : providerOptions}
                     />
+                    {useClaudeCode && (
+                      <div className="space-y-3">
+                        <ClaudeCodeSignIn />
+                        <label className="block text-sm font-medium text-[var(--color-text-primary)]">
+                          Embedding Provider
+                        </label>
+                        <CustomSelect
+                          value={provider}
+                          onChange={(value) => handleProviderChange(value as typeof provider)}
+                          options={providerOptions}
+                        />
+                      </div>
+                    )}
+                    {isLocalServer() && <OverrideControls settingKey="llm_provider" />}
                     {/* Connection status — shown inline after provider */}
                     {provider === 'openrouter' && isTesting && (
                       <div className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]">
@@ -2114,7 +2140,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Tagging Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Tagging Model
                           </label>
@@ -2132,7 +2158,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Wiki Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Wiki Model
                           </label>
@@ -2169,7 +2195,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Chat Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Chat Model
                           </label>
@@ -2187,7 +2213,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Context Length */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Context Length
                           </label>
@@ -2262,7 +2288,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                           </div>
 
                           {/* Ollama LLM Model */}
-                          <div className="space-y-1">
+                          <div className="space-y-1" hidden={useClaudeCode}>
                             <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                               LLM Model
                             </label>
@@ -2286,7 +2312,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                           </div>
 
                           {/* Context Length */}
-                          <div className="space-y-1">
+                          <div className="space-y-1" hidden={useClaudeCode}>
                             <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                               Context Length
                             </label>
@@ -2479,7 +2505,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* LLM Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             LLM Model
                           </label>
@@ -2498,7 +2524,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Context Length */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={useClaudeCode}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Context Length
                           </label>
