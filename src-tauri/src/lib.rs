@@ -7,6 +7,7 @@ use tauri_plugin_shell::ShellExt;
 use tracing;
 
 mod apple_notes;
+mod claude_code;
 
 const SIDECAR_PORT: u16 = 44380;
 const HEALTH_POLL_INTERVAL_MS: u64 = 100;
@@ -345,6 +346,7 @@ pub fn run() {
             get_mcp_bridge_path,
             save_markdown_export,
             apple_notes::read_apple_notes,
+            claude_code::claude_code_auth,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

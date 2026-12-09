@@ -4,6 +4,7 @@ import { Button } from '../../ui/Button';
 import { isDesktopApp, isCloudTenant, getTransport, switchTransport } from '../../../lib/transport';
 import { verifyProviderConfigured } from '../../../lib/api';
 import type { OnboardingState, OnboardingAction } from '../useOnboardingState';
+import { ClaudeCodeSignIn } from './ClaudeCodeSignIn';
 
 interface WelcomeStepProps {
   state: OnboardingState;
@@ -35,6 +36,7 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
   const [tokenCopied, setTokenCopied] = useState(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
   const [setupToken, setSetupToken] = useState('');
+  const [showClaudeCodeSignIn, setShowClaudeCodeSignIn] = useState(false);
 
   // On mount (web mode only), check if we're co-hosted with the server
   useEffect(() => {
@@ -137,7 +139,7 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
 
   if (isDesktop || isCloud) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-center space-y-6 px-8">
+      <div className="flex flex-col items-center justify-center min-h-full text-center space-y-6 px-8">
         <div className="w-16 h-16 rounded-2xl bg-[var(--color-accent)]/10 flex items-center justify-center">
           <BookOpen className="w-8 h-8 text-[var(--color-accent)]" strokeWidth={2} />
         </div>
@@ -184,6 +186,21 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
             )}
           </ul>
         </div>
+        {isDesktop && (
+          <details
+            onToggle={(event) => setShowClaudeCodeSignIn(event.currentTarget.open)}
+            className="w-full max-w-md text-left bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-lg"
+          >
+            <summary className="cursor-pointer p-4 text-sm font-medium text-[var(--color-text-primary)]">
+              Claude Code sign-in
+            </summary>
+            {showClaudeCodeSignIn && (
+              <div className="space-y-3 px-4 pb-4">
+                <ClaudeCodeSignIn />
+              </div>
+            )}
+          </details>
+        )}
 
         <p className="text-xs text-[var(--color-text-secondary)]">
           Required steps are marked. You can skip optional steps and configure them later in Settings.

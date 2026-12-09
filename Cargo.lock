@@ -605,6 +605,7 @@ dependencies = [
  "reqwest 0.12.26",
  "rusqlite",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -613,6 +614,7 @@ dependencies = [
  "tauri-plugin-shell",
  "tempfile",
  "thiserror 1.0.69",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]
