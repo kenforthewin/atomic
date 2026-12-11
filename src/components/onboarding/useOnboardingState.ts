@@ -1,6 +1,7 @@
 import { useReducer } from 'react';
 import type { AvailableModel, OllamaModel } from '../../lib/api';
 import { isCloudTenant } from '../../lib/transport';
+import type { LocalCliProvider } from '../../lib/localCli';
 
 export type StepId =
   | 'welcome'
@@ -29,6 +30,8 @@ export interface OnboardingState {
 
   // Step 2: AI Provider
   provider: 'openrouter' | 'ollama' | 'openai_compat';
+  localCli: LocalCliProvider | null;
+  localCliSignedIn: boolean;
   apiKey: string;
   embeddingModel: string;
   taggingModel: string;
@@ -93,6 +96,8 @@ export type OnboardingAction =
   | { type: 'SET_TESTING_SERVER'; value: boolean }
   // AI Provider
   | { type: 'SET_PROVIDER'; value: 'openrouter' | 'ollama' | 'openai_compat' }
+  | { type: 'SET_LOCAL_CLI'; value: LocalCliProvider | null }
+  | { type: 'SET_LOCAL_CLI_SIGNED_IN'; provider: LocalCliProvider; value: boolean }
   | { type: 'SET_API_KEY'; value: string }
   | { type: 'SET_EMBEDDING_MODEL'; value: string }
   | { type: 'SET_TAGGING_MODEL'; value: string }
@@ -144,6 +149,8 @@ const initialState: OnboardingState = {
   serverTestError: null,
   isTestingServer: false,
   provider: 'openrouter',
+  localCli: null,
+  localCliSignedIn: false,
   apiKey: '',
   embeddingModel: 'openai/text-embedding-3-small',
   taggingModel: 'openai/gpt-4o-mini',
@@ -216,6 +223,10 @@ function reducer(state: OnboardingState, action: OnboardingAction): OnboardingSt
       }
       return base;
     }
+    case 'SET_LOCAL_CLI':
+      return { ...state, localCli: action.value, localCliSignedIn: false };
+    case 'SET_LOCAL_CLI_SIGNED_IN':
+      return state.localCli === action.provider ? { ...state, localCliSignedIn: action.value } : state;
     case 'SET_API_KEY':
       return { ...state, apiKey: action.value, testResult: null, testError: null };
     case 'SET_EMBEDDING_MODEL':

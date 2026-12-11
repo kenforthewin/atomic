@@ -10,9 +10,10 @@ interface CustomSelectProps {
   value: string;
   onChange: (value: string) => void;
   options: SelectOption[];
+  disabled?: boolean;
 }
 
-export function CustomSelect({ value, onChange, options }: CustomSelectProps) {
+export function CustomSelect({ value, onChange, options, disabled = false }: CustomSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const selectRef = useRef<HTMLDivElement>(null);
 
@@ -38,6 +39,7 @@ export function CustomSelect({ value, onChange, options }: CustomSelectProps) {
     <div ref={selectRef} className="relative">
       <button
         type="button"
+        disabled={disabled}
         onClick={() => setIsOpen(!isOpen)}
         className="w-full px-3 py-2 bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-md text-[var(--color-text-primary)] text-left text-sm focus:outline-none focus:ring-2 focus:ring-[var(--color-accent)] focus:border-transparent transition-colors duration-150 flex items-center justify-between"
       >
@@ -48,7 +50,7 @@ export function CustomSelect({ value, onChange, options }: CustomSelectProps) {
         />
       </button>
 
-      {isOpen && (
+      {isOpen && !disabled && (
         <div className="absolute z-10 w-full mt-1 bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-md shadow-lg overflow-hidden max-h-64 overflow-y-auto">
           {options.map((option) => (
             <button

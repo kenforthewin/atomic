@@ -2009,13 +2009,13 @@ impl AtomicCore {
         const MAX_CROSS_LINK_TAGS: usize = 50;
         let settings_map = self.settings_for_ai().await?;
         let config = ProviderConfig::from_settings(&settings_map);
-        let model = match config.provider_type {
-            ProviderType::Ollama => config.llm_model().to_string(),
-            ProviderType::OpenAICompat => config.llm_model().to_string(),
-            ProviderType::OpenRouter => settings_map
+        let model = if config.uses_openrouter_llm() {
+            settings_map
                 .get("wiki_model")
                 .cloned()
-                .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string()),
+                .unwrap_or_else(|| crate::providers::DEFAULT_AGENTIC_MODEL.to_string())
+        } else {
+            config.llm_model().to_string()
         };
         let strategy = wiki::WikiStrategy::from_string(
             settings_map
@@ -3148,21 +3148,20 @@ impl AtomicCore {
     pub async fn compact_tags(&self) -> Result<compaction::CompactionResult, AtomicCoreError> {
         let settings_map = self.settings_for_ai().await?;
         let provider_config = ProviderConfig::from_settings(&settings_map);
-        let model = match provider_config.provider_type {
-            ProviderType::Ollama | ProviderType::OpenAICompat => {
-                provider_config.llm_model().to_string()
-            }
-            ProviderType::OpenRouter => settings_map
+        let model = if provider_config.uses_openrouter_llm() {
+            settings_map
                 .get("tagging_model")
                 .cloned()
-                .unwrap_or_else(|| crate::providers::DEFAULT_TAGGING_MODEL.to_string()),
+                .unwrap_or_else(|| crate::providers::DEFAULT_TAGGING_MODEL.to_string())
+        } else {
+            provider_config.llm_model().to_string()
         };
 
         // OpenRouter needs the model's supported sampling params so the request
         // doesn't send fields the model rejects; refresh the capabilities cache
         // when stale, falling back to whatever we have on a fetch failure.
         let supported_params: Option<Vec<String>> =
-            if provider_config.provider_type == ProviderType::OpenRouter {
+            if provider_config.uses_openrouter_llm() {
                 let (cached, is_stale) = match self.get_cached_capabilities().await {
                     Ok(Some(cache)) => {
                         let stale = cache.is_stale();

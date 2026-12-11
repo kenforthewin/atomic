@@ -50,6 +50,7 @@ pub fn is_embedding_space_key(key: &str) -> bool {
 /// Default settings with their values
 pub const DEFAULT_SETTINGS: &[(&str, &str)] = &[
     ("provider", "openrouter"),
+    ("llm_provider", ""),
     ("timezone", ""),
     ("ollama_host", DEFAULT_OLLAMA_HOST),
     ("ollama_embedding_model", "nomic-embed-text"),

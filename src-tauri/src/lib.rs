@@ -7,6 +7,7 @@ use tauri_plugin_shell::ShellExt;
 use tracing;
 
 mod apple_notes;
+mod claude_code;
 
 const SIDECAR_PORT: u16 = 44380;
 const HEALTH_POLL_INTERVAL_MS: u64 = 100;
@@ -32,6 +33,13 @@ struct SidecarState {
 #[tauri::command]
 fn get_local_server_config(config: tauri::State<'_, LocalServerConfig>) -> LocalServerConfig {
     config.inner().clone()
+}
+
+#[tauri::command]
+async fn codex_cli_auth(
+    action: atomic_core::providers::codex_cli::AuthAction,
+) -> Result<atomic_core::providers::codex_cli::AuthStatus, &'static str> {
+    atomic_core::providers::codex_cli::authenticate(action).await
 }
 
 #[tauri::command]
@@ -273,6 +281,8 @@ pub fn run() {
                 let sidecar_cmd = shell
                     .sidecar("atomic-server")
                     .expect("Failed to create sidecar command")
+                    .env("ATOMIC_ENABLE_CLAUDE_CODE", "1")
+                    .env("ATOMIC_ENABLE_CODEX_CLI", "1")
                     .args([
                         "--data-dir",
                         app_data_dir.to_str().unwrap(),
@@ -345,6 +355,8 @@ pub fn run() {
             get_mcp_bridge_path,
             save_markdown_export,
             apple_notes::read_apple_notes,
+            claude_code::claude_code_auth,
+            codex_cli_auth,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -21,6 +21,8 @@ import {
 import { Button } from '../ui/Button';
 import { CloudDashboardNotice } from '../ui/CloudDashboardNotice';
 import { MigrateToCloudTab } from './MigrateToCloudTab';
+import { LocalCliSignIn } from '../onboarding/steps/ClaudeCodeSignIn';
+import { isLocalCliProvider, localCliOptions } from '../../lib/localCli';
 import { CustomSelect } from '../ui/CustomSelect';
 import { SearchableSelect } from '../ui/SearchableSelect';
 import { ConnectionStatus } from '../ui/ConnectionStatus';
@@ -919,6 +921,13 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
 
   // Provider selection
   const [provider, setProvider] = useState<'openrouter' | 'ollama' | 'openai_compat'>('openrouter');
+  const [savingAiProvider, setSavingAiProvider] = useState(false);
+  const localCli = isLocalServer() && isLocalCliProvider(settings.llm_provider) ? settings.llm_provider : null;
+  const providerOptions = [
+    { value: 'openrouter', label: 'OpenRouter' },
+    { value: 'ollama', label: 'Ollama' },
+    { value: 'openai_compat', label: 'OpenAI Compatible' },
+  ];
 
   // OpenRouter settings
   const [apiKey, setApiKey] = useState('');
@@ -1480,10 +1489,12 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
   const autoSave = useCallback(async (key: string, value: string) => {
     try {
       await setSetting(key, value);
+      return true;
     } catch (e) {
       console.error(`Failed to save ${key}:`, e);
       setSaveError(`Failed to save setting`);
       setTimeout(() => setSaveError(null), 3000);
+      return false;
     }
   }, [setSetting]);
 
@@ -1534,9 +1545,13 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
   }, []);
 
   // Handle provider change — test connection automatically
-  const handleProviderChange = async (value: 'openrouter' | 'ollama' | 'openai_compat') => {
+  const handleProviderChange = async (
+    value: 'openrouter' | 'ollama' | 'openai_compat',
+    clearLocalCli = false,
+  ) => {
+    if (!await autoSave('provider', value)) return;
     setProvider(value);
-    await autoSave('provider', value);
+    if (clearLocalCli) await autoSave('llm_provider', '');
     // Test connection for new provider
     if (value === 'openrouter' && apiKey.trim()) {
       setIsTesting(true);
@@ -2023,14 +2038,46 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                       Choose your AI provider
                     </p>
                     <CustomSelect
-                      value={provider}
-                      onChange={(v) => handleProviderChange(v as 'openrouter' | 'ollama' | 'openai_compat')}
-                      options={[
-                        { value: 'openrouter', label: 'OpenRouter' },
-                        { value: 'ollama', label: 'Ollama' },
-                        { value: 'openai_compat', label: 'OpenAI Compatible' },
-                      ]}
+                      value={localCli ?? provider}
+                      disabled={savingAiProvider}
+                      onChange={async (value) => {
+                        setSavingAiProvider(true);
+                        try {
+                          if (isLocalCliProvider(value)) {
+                            await autoSave('llm_provider', value);
+                          } else {
+                            await handleProviderChange(value as typeof provider, localCli !== null);
+                          }
+                        } finally {
+                          setSavingAiProvider(false);
+                        }
+                      }}
+                      options={isLocalServer()
+                        ? [...providerOptions, ...localCliOptions]
+                        : providerOptions}
                     />
+                    {localCli && (
+                      <div className="space-y-3">
+                        <LocalCliSignIn key={localCli} provider={localCli} />
+                        <label className="block text-sm font-medium text-[var(--color-text-primary)]">
+                          Embedding Provider
+                        </label>
+                        <CustomSelect
+                          value={provider}
+                          disabled={savingAiProvider}
+                          onChange={async (value) => {
+                            setSavingAiProvider(true);
+                            try {
+                              await handleProviderChange(value as typeof provider);
+                            } finally {
+                              setSavingAiProvider(false);
+                            }
+                          }}
+                          options={providerOptions}
+                        />
+                      </div>
+                    )}
+                    {isLocalServer() && <OverrideControls settingKey="llm_provider" />}
                     {/* Connection status — shown inline after provider */}
                     {provider === 'openrouter' && isTesting && (
                       <div className="flex items-center gap-2 text-sm text-[var(--color-text-secondary)]">
@@ -2114,7 +2161,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Tagging Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Tagging Model
                           </label>
@@ -2132,7 +2179,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Wiki Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Wiki Model
                           </label>
@@ -2169,7 +2216,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Chat Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Chat Model
                           </label>
@@ -2187,7 +2234,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Context Length */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Context Length
                           </label>
@@ -2262,7 +2309,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                           </div>
 
                           {/* Ollama LLM Model */}
-                          <div className="space-y-1">
+                          <div className="space-y-1" hidden={localCli !== null}>
                             <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                               LLM Model
                             </label>
@@ -2286,7 +2333,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                           </div>
 
                           {/* Context Length */}
-                          <div className="space-y-1">
+                          <div className="space-y-1" hidden={localCli !== null}>
                             <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                               Context Length
                             </label>
@@ -2479,7 +2526,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* LLM Model */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             LLM Model
                           </label>
@@ -2498,7 +2545,7 @@ export function SettingsModal({ isOpen, onClose, initialTab }: SettingsModalProp
                         </div>
 
                         {/* Context Length */}
-                        <div className="space-y-1">
+                        <div className="space-y-1" hidden={localCli !== null}>
                           <label className="block text-sm font-medium text-[var(--color-text-primary)]">
                             Context Length
                           </label>

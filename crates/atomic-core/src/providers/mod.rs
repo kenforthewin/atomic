@@ -1,7 +1,10 @@
 //! Provider abstraction layer for AI services (embeddings, LLM completion)
 //! Enables pluggable providers (OpenRouter, Ollama, etc.)
 
+pub mod claude_code;
+pub mod codex_cli;
 pub mod error;
+pub mod local_cli;
 pub mod models;
 pub mod ollama;
 pub mod openai_compat;
@@ -83,6 +86,8 @@ pub const DEFAULT_AGENTIC_MODEL: &str = "anthropic/claude-sonnet-5";
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     pub provider_type: ProviderType,
+    /// Optional desktop CLI for generation. Embeddings always use provider_type.
+    pub local_cli: Option<local_cli::LocalCli>,
     // OpenRouter settings
     pub openrouter_api_key: Option<String>,
     /// Base URL for the OpenRouter API. Defaults to
@@ -128,6 +133,7 @@ impl std::fmt::Debug for ProviderConfig {
         }
         f.debug_struct("ProviderConfig")
             .field("provider_type", &self.provider_type)
+            .field("local_cli", &self.local_cli)
             .field("openrouter_api_key", &redacted(&self.openrouter_api_key))
             .field("openrouter_base_url", &self.openrouter_base_url)
             .field(
@@ -169,6 +175,10 @@ impl std::fmt::Debug for ProviderConfig {
 }
 
 impl ProviderConfig {
+    pub fn uses_openrouter_llm(&self) -> bool {
+        self.local_cli.is_none() && self.provider_type == ProviderType::OpenRouter
+    }
+
     pub fn from_settings(settings: &HashMap<String, String>) -> Self {
         let provider_type = ProviderType::from_string(
             settings
@@ -179,6 +189,9 @@ impl ProviderConfig {
 
         ProviderConfig {
             provider_type,
+            local_cli: settings
+                .get("llm_provider")
+                .and_then(|value| local_cli::LocalCli::from_setting(value)),
             openrouter_api_key: settings.get("openrouter_api_key").cloned(),
             openrouter_base_url: settings
                 .get("openrouter_base_url")
@@ -285,6 +298,11 @@ impl ProviderConfig {
             ProviderType::OpenAICompat => "openai_compat",
         };
         settings.insert("provider".to_string(), provider.to_string());
+        if let Some(cli) = self.local_cli {
+            settings.insert("llm_provider".to_string(), cli.as_setting().to_string());
+        } else {
+            settings.remove("llm_provider");
+        }
 
         match &self.openrouter_api_key {
             Some(key) => settings.insert("openrouter_api_key".to_string(), key.clone()),
@@ -305,8 +323,13 @@ impl ProviderConfig {
         // The per-task model keys (doc comment above): tagging rides the
         // utility model, while wiki/chat/reports ride the agentic model — the
         // split this overlay must preserve, not collapse.
-        settings.insert("wiki_model".to_string(), self.agentic_model().to_string());
-        settings.insert("chat_model".to_string(), self.agentic_model().to_string());
+        let agentic_model = if self.local_cli.is_some() {
+            &self.openrouter_agentic_model
+        } else {
+            self.agentic_model()
+        };
+        settings.insert("wiki_model".to_string(), agentic_model.to_string());
+        settings.insert("chat_model".to_string(), agentic_model.to_string());
         match self.openrouter_context_length {
             Some(len) => settings.insert("openrouter_context_length".to_string(), len.to_string()),
             None => settings.remove("openrouter_context_length"),
@@ -373,6 +396,9 @@ impl ProviderConfig {
     /// For OpenRouter this is the cheap [`openrouter_llm_model`](Self::openrouter_llm_model);
     /// single-model providers use their one LLM.
     pub fn llm_model(&self) -> &str {
+        if let Some(cli) = self.local_cli {
+            return cli.model_name();
+        }
         match self.provider_type {
             ProviderType::OpenRouter => &self.openrouter_llm_model,
             ProviderType::Ollama => &self.ollama_llm_model,
@@ -386,6 +412,9 @@ impl ProviderConfig {
     /// OpenAI-compat have a single LLM, so it coincides with
     /// [`llm_model`](Self::llm_model).
     pub fn agentic_model(&self) -> &str {
+        if self.local_cli.is_some() {
+            return self.llm_model();
+        }
         match self.provider_type {
             ProviderType::OpenRouter => &self.openrouter_agentic_model,
             ProviderType::Ollama => &self.ollama_llm_model,
@@ -420,6 +449,9 @@ impl ProviderConfig {
     /// context length from the in-memory capabilities cache, falling back to None.
     /// For Ollama/OpenAI-compat: uses the user-specified setting.
     pub fn context_length(&self) -> Option<usize> {
+        if self.local_cli.is_some() {
+            return Some(100_000);
+        }
         match self.provider_type {
             ProviderType::OpenRouter => {
                 if let Some(ctx) = self.openrouter_context_length {
@@ -441,6 +473,9 @@ impl ProviderConfig {
     /// Get the context length for a specific model (used when the active model
     /// differs from the default LLM model, e.g. wiki_model or chat_model).
     pub fn context_length_for_model(&self, model: &str) -> Option<usize> {
+        if self.local_cli.is_some() {
+            return self.context_length();
+        }
         match self.provider_type {
             ProviderType::OpenRouter => {
                 if let Some(ctx) = self.openrouter_context_length {
@@ -489,6 +524,9 @@ pub fn create_embedding_provider(
 
 /// Create an LLM provider based on configuration
 pub fn create_llm_provider(config: &ProviderConfig) -> Result<Arc<dyn LlmProvider>, ProviderError> {
+    if let Some(cli) = config.local_cli {
+        return Ok(Arc::new(cli.for_desktop()?));
+    }
     match config.provider_type {
         ProviderType::OpenRouter => {
             let api_key = config.openrouter_api_key.clone().ok_or_else(|| {
@@ -522,6 +560,9 @@ pub fn create_llm_provider(config: &ProviderConfig) -> Result<Arc<dyn LlmProvide
 pub fn create_streaming_llm_provider(
     config: &ProviderConfig,
 ) -> Result<Arc<dyn StreamingLlmProvider>, ProviderError> {
+    if let Some(cli) = config.local_cli {
+        return Ok(Arc::new(cli.for_desktop()?));
+    }
     match config.provider_type {
         ProviderType::OpenRouter => {
             let api_key = config.openrouter_api_key.clone().ok_or_else(|| {
@@ -752,6 +793,33 @@ mod tests {
         assert_eq!(config.ollama_host, "http://localhost:11434");
         assert_eq!(config.embedding_model(), "nomic-embed-text");
         assert_eq!(config.llm_model(), "llama3.2");
+    }
+
+    #[test]
+    fn local_cli_selection_roundtrips_independently_of_embeddings() {
+        for (setting, model) in [("claude_code", "claude-code"), ("codex_cli", "codex-cli")] {
+            let mut settings = HashMap::from([
+                ("llm_provider".into(), setting.into()),
+                ("provider".into(), "openai_compat".into()),
+                (
+                    "openai_compat_embedding_model".into(),
+                    "text-embedding-3-small".into(),
+                ),
+            ]);
+            let config = ProviderConfig::from_settings(&settings);
+            assert_eq!(config.provider_type, ProviderType::OpenAICompat);
+            assert_eq!(config.embedding_model(), "text-embedding-3-small");
+            assert_eq!(config.llm_model(), model);
+            assert_eq!(config.agentic_model(), model);
+
+            settings.clear();
+            config.apply_to_settings(&mut settings);
+            assert_eq!(ProviderConfig::from_settings(&settings), config);
+            assert_eq!(
+                settings.get("llm_provider").map(String::as_str),
+                Some(setting)
+            );
+        }
     }
 
     #[test]

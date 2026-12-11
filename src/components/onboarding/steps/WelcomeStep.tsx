@@ -137,7 +137,7 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
 
   if (isDesktop || isCloud) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-center space-y-6 px-8">
+      <div className="flex flex-col items-center justify-center min-h-full text-center space-y-6 px-8">
         <div className="w-16 h-16 rounded-2xl bg-[var(--color-accent)]/10 flex items-center justify-center">
           <BookOpen className="w-8 h-8 text-[var(--color-accent)]" strokeWidth={2} />
         </div>
@@ -184,7 +184,6 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
             )}
           </ul>
         </div>
-
         <p className="text-xs text-[var(--color-text-secondary)]">
           Required steps are marked. You can skip optional steps and configure them later in Settings.
         </p>

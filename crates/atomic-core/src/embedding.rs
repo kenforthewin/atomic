@@ -724,7 +724,7 @@ async fn process_tagging_only_inner(
     let tagging_strategy = TaggingStrategy::from_settings(&settings_map);
 
     // Validate provider for LLM
-    if provider_config.provider_type == ProviderType::OpenRouter
+    if provider_config.uses_openrouter_llm()
         && provider_config.openrouter_api_key.is_none()
     {
         tracing::warn!(atom_id = %atom_id, "OpenRouter selected but no API key configured; skipping tagging");
@@ -761,7 +761,7 @@ async fn process_tagging_only_inner(
 
     // Load model capabilities (uses in-memory + DB cache to avoid redundant fetches)
     let supported_params: Option<Vec<String>> =
-        if provider_config.provider_type == ProviderType::OpenRouter {
+        if provider_config.uses_openrouter_llm() {
             // Try to load capabilities from the settings cache (global
             // tier — the cache is derived from the global provider config)
             let cached_json = storage
