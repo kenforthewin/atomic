@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button } from '../../ui/Button';
+import { localCliProviders, type LocalCliProvider } from '../../../lib/localCli';
 
 type AuthAction = 'status' | 'login';
 type AuthStatus = 'not_installed' | 'signed_out' | 'signed_in';
 
-export function ClaudeCodeSignIn({ onSignedIn }: { onSignedIn?: (signedIn: boolean) => void }) {
+export function LocalCliSignIn({
+  provider,
+  onSignedIn,
+}: {
+  provider: LocalCliProvider;
+  onSignedIn?: (provider: LocalCliProvider, signedIn: boolean) => void;
+}) {
+  const { label, authCommand, installUrl, loginCommand } = localCliProviders[provider];
   const [status, setStatus] = useState<AuthStatus | null>(null);
   const [pending, setPending] = useState<AuthAction | null>('status');
   const [error, setError] = useState<string | null>(null);
@@ -14,16 +22,16 @@ export function ClaudeCodeSignIn({ onSignedIn }: { onSignedIn?: (signedIn: boole
     setError(null);
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const nextStatus = await invoke<AuthStatus>('claude_code_auth', { action });
+      const nextStatus = await invoke<AuthStatus>(authCommand, { action });
       setStatus(nextStatus);
-      onSignedIn?.(nextStatus === 'signed_in');
+      onSignedIn?.(provider, nextStatus === 'signed_in');
     } catch (error) {
-      onSignedIn?.(false);
-      setError(typeof error === 'string' ? error : 'Could not check Claude Code sign-in.');
+      onSignedIn?.(provider, false);
+      setError(typeof error === 'string' ? error : `Could not check ${label} sign-in.`);
     } finally {
       setPending(null);
     }
-  }, [onSignedIn]);
+  }, [authCommand, label, onSignedIn, provider]);
 
   useEffect(() => {
     void checkAuth('status');
@@ -32,33 +40,33 @@ export function ClaudeCodeSignIn({ onSignedIn }: { onSignedIn?: (signedIn: boole
   return (
     <>
       <p className="text-sm text-[var(--color-text-secondary)]">
-        Atomic uses your installed Claude Code CLI for chat, wiki, and automatic tags. Sign-in opens in your browser.
+        Atomic uses your installed {label} for chat, wiki, and automatic tags. Sign-in opens in your browser.
       </p>
       <div role="status" className="text-sm text-[var(--color-text-primary)]">
-        {pending === 'status' && 'Checking Claude Code sign-in…'}
+        {pending === 'status' && `Checking ${label} sign-in…`}
         {pending === 'login' && 'Complete sign-in in your browser…'}
-        {!pending && status === 'signed_in' && 'Signed in to Claude Code.'}
-        {!pending && status === 'signed_out' && 'Claude Code is signed out.'}
+        {!pending && status === 'signed_in' && `Signed in to ${label}.`}
+        {!pending && status === 'signed_out' && `${label} is signed out.`}
         {!pending && status === 'not_installed' && (
           <a
-            href="https://code.claude.com/docs/en/setup"
+            href={installUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="text-[var(--color-accent)] hover:underline"
           >
-            Install Claude Code
+            Install {label}
           </a>
         )}
       </div>
       {error && (
         <p role="alert" className="text-xs text-red-500">
-          {error} You can also run <code>claude auth login</code> in your terminal and check again.
+          {error} You can also run <code>{loginCommand}</code> in your terminal and check again.
         </p>
       )}
       <div className="flex flex-wrap gap-2">
         {status === 'signed_out' && (
           <Button onClick={() => void checkAuth('login')} disabled={pending !== null}>
-            Sign in to Claude Code
+            Sign in to {label}
           </Button>
         )}
         <Button variant="secondary" onClick={() => void checkAuth('status')} disabled={pending !== null}>

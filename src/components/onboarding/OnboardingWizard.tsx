@@ -39,18 +39,18 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
         return getTransport().isConnected();
       }
       case 'ai-provider': {
-        if (state.useClaudeCode && !state.claudeCodeSignedIn) return false;
+        if (state.localCli && !state.localCliSignedIn) return false;
         if (state.provider === 'openrouter') {
           return state.testResult === 'success';
         }
         if (state.provider === 'openai_compat') {
           return state.openaiCompatStatus === 'connected'
             && !!state.openaiCompatEmbeddingModel
-            && (state.useClaudeCode || !!state.openaiCompatLlmModel);
+            && (state.localCli || !!state.openaiCompatLlmModel);
         }
         return state.ollamaStatus === 'connected'
           && !!state.embeddingModel
-          && (state.useClaudeCode || !!state.taggingModel);
+          && (state.localCli || !!state.taggingModel);
       }
       default:
         return true; // Optional steps always allow proceeding
@@ -65,27 +65,27 @@ export function OnboardingWizard({ onComplete }: OnboardingWizardProps) {
       if (state.provider === 'openrouter') {
         await setSetting('openrouter_api_key', state.apiKey);
         await setSetting('embedding_model', state.embeddingModel);
-        if (!state.useClaudeCode) await setSetting('tagging_model', state.taggingModel);
-        if (!state.useClaudeCode) await setSetting('wiki_model', state.wikiModel);
-        if (!state.useClaudeCode) await setSetting('chat_model', state.chatModel);
+        if (!state.localCli) await setSetting('tagging_model', state.taggingModel);
+        if (!state.localCli) await setSetting('wiki_model', state.wikiModel);
+        if (!state.localCli) await setSetting('chat_model', state.chatModel);
       } else if (state.provider === 'ollama') {
         await setSetting('ollama_host', state.ollamaHost);
         await setSetting('ollama_embedding_model', state.embeddingModel);
-        if (!state.useClaudeCode) await setSetting('ollama_llm_model', state.taggingModel);
-        if (!state.useClaudeCode) await setSetting('ollama_context_length', state.ollamaContextLength);
+        if (!state.localCli) await setSetting('ollama_llm_model', state.taggingModel);
+        if (!state.localCli) await setSetting('ollama_context_length', state.ollamaContextLength);
         await setSetting('ollama_timeout_secs', state.ollamaTimeoutSecs);
       } else if (state.provider === 'openai_compat') {
         await setSetting('openai_compat_base_url', state.openaiCompatBaseUrl);
         await setSetting('openai_compat_api_key', state.openaiCompatApiKey);
         await setSetting('openai_compat_embedding_model', state.openaiCompatEmbeddingModel);
         await setSetting('openai_compat_embedding_dimension', state.openaiCompatEmbeddingDimension);
-        if (!state.useClaudeCode) await setSetting('openai_compat_llm_model', state.openaiCompatLlmModel);
-        if (!state.useClaudeCode) await setSetting('openai_compat_context_length', state.openaiCompatContextLength);
+        if (!state.localCli) await setSetting('openai_compat_llm_model', state.openaiCompatLlmModel);
+        if (!state.localCli) await setSetting('openai_compat_context_length', state.openaiCompatContextLength);
         await setSetting('openai_compat_timeout_secs', state.openaiCompatTimeoutSecs);
       }
 
       await setSetting('provider', state.provider);
-      await setSetting('llm_provider', state.useClaudeCode ? 'claude_code' : '');
+      await setSetting('llm_provider', state.localCli ?? '');
       await setSetting('auto_tagging_enabled', state.autoTaggingEnabled ? 'true' : 'false');
       return true;
     } catch (e) {

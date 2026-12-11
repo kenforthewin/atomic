@@ -36,6 +36,13 @@ fn get_local_server_config(config: tauri::State<'_, LocalServerConfig>) -> Local
 }
 
 #[tauri::command]
+async fn codex_cli_auth(
+    action: atomic_core::providers::codex_cli::AuthAction,
+) -> Result<atomic_core::providers::codex_cli::AuthStatus, &'static str> {
+    atomic_core::providers::codex_cli::authenticate(action).await
+}
+
+#[tauri::command]
 fn get_mcp_bridge_path() -> Result<String, String> {
     let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe_dir = exe_path
@@ -275,6 +282,7 @@ pub fn run() {
                     .sidecar("atomic-server")
                     .expect("Failed to create sidecar command")
                     .env("ATOMIC_ENABLE_CLAUDE_CODE", "1")
+                    .env("ATOMIC_ENABLE_CODEX_CLI", "1")
                     .args([
                         "--data-dir",
                         app_data_dir.to_str().unwrap(),
@@ -348,6 +356,7 @@ pub fn run() {
             save_markdown_export,
             apple_notes::read_apple_notes,
             claude_code::claude_code_auth,
+            codex_cli_auth,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

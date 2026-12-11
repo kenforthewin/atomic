@@ -4,7 +4,6 @@ import { Button } from '../../ui/Button';
 import { isDesktopApp, isCloudTenant, getTransport, switchTransport } from '../../../lib/transport';
 import { verifyProviderConfigured } from '../../../lib/api';
 import type { OnboardingState, OnboardingAction } from '../useOnboardingState';
-import { ClaudeCodeSignIn } from './ClaudeCodeSignIn';
 
 interface WelcomeStepProps {
   state: OnboardingState;
@@ -36,7 +35,6 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
   const [tokenCopied, setTokenCopied] = useState(false);
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null);
   const [setupToken, setSetupToken] = useState('');
-  const [showClaudeCodeSignIn, setShowClaudeCodeSignIn] = useState(false);
 
   // On mount (web mode only), check if we're co-hosted with the server
   useEffect(() => {
@@ -186,22 +184,6 @@ export function WelcomeStep({ state, dispatch, onNext, onComplete }: WelcomeStep
             )}
           </ul>
         </div>
-        {isDesktop && (
-          <details
-            onToggle={(event) => setShowClaudeCodeSignIn(event.currentTarget.open)}
-            className="w-full max-w-md text-left bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-lg"
-          >
-            <summary className="cursor-pointer p-4 text-sm font-medium text-[var(--color-text-primary)]">
-              Claude Code sign-in
-            </summary>
-            {showClaudeCodeSignIn && (
-              <div className="space-y-3 px-4 pb-4">
-                <ClaudeCodeSignIn />
-              </div>
-            )}
-          </details>
-        )}
-
         <p className="text-xs text-[var(--color-text-secondary)]">
           Required steps are marked. You can skip optional steps and configure them later in Settings.
         </p>

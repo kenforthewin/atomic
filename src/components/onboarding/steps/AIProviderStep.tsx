@@ -15,7 +15,8 @@ import {
 } from '../../../lib/api';
 import { isDesktopApp, isLocalServer } from '../../../lib/transport';
 import { generatePKCE, openOAuthPopup, exchangeCodeForKey } from '../../../lib/openrouter-oauth';
-import { ClaudeCodeSignIn } from './ClaudeCodeSignIn';
+import { LocalCliSignIn } from './ClaudeCodeSignIn';
+import { isLocalCliProvider, localCliOptions, type LocalCliProvider } from '../../../lib/localCli';
 import type { OnboardingState, OnboardingAction } from '../useOnboardingState';
 
 interface AIProviderStepProps {
@@ -26,14 +27,14 @@ interface AIProviderStepProps {
 export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
   const testOpenRouterConnection = useSettingsStore(s => s.testOpenRouterConnection);
   const isDesktop = isDesktopApp();
-  const { useClaudeCode } = state;
+  const { localCli } = state;
   const providerOptions = [
     { value: 'openrouter', label: 'OpenRouter' },
     { value: 'ollama', label: 'Ollama' },
     { value: 'openai_compat', label: 'OpenAI Compatible' },
   ];
-  const onClaudeCodeSignedIn = useCallback((signedIn: boolean) => {
-    dispatch({ type: 'SET_CLAUDE_CODE_SIGNED_IN', value: signedIn });
+  const onLocalCliSignedIn = useCallback((provider: LocalCliProvider, signedIn: boolean) => {
+    dispatch({ type: 'SET_LOCAL_CLI_SIGNED_IN', provider, value: signedIn });
   }, [dispatch]);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -103,14 +104,14 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
 
   // Load OpenRouter models when provider is openrouter and we have a key
   useEffect(() => {
-    if (!useClaudeCode && state.provider === 'openrouter' && state.testResult === 'success' && state.availableModels.length === 0) {
+    if (!localCli && state.provider === 'openrouter' && state.testResult === 'success' && state.availableModels.length === 0) {
       dispatch({ type: 'SET_LOADING_MODELS', value: true });
       getAvailableLlmModels()
         .then(models => dispatch({ type: 'SET_AVAILABLE_MODELS', models }))
         .catch(err => console.error('Failed to load models:', err))
         .finally(() => dispatch({ type: 'SET_LOADING_MODELS', value: false }));
     }
-  }, [useClaudeCode, state.provider, state.testResult, state.availableModels.length, dispatch]);
+  }, [localCli, state.provider, state.testResult, state.availableModels.length, dispatch]);
 
   // Load curated OpenRouter embedding model registry
   useEffect(() => {
@@ -195,22 +196,24 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
       <div className="space-y-2">
         <label className="block text-sm font-medium text-[var(--color-text-primary)]">Provider</label>
         <CustomSelect
-          value={useClaudeCode ? 'claude_code' : state.provider}
+          value={localCli ?? state.provider}
           onChange={(value) => {
-            dispatch({ type: 'SET_USE_CLAUDE_CODE', value: value === 'claude_code' });
-            if (value !== 'claude_code') {
+            if (isLocalCliProvider(value)) {
+              dispatch({ type: 'SET_LOCAL_CLI', value });
+            } else {
+              dispatch({ type: 'SET_LOCAL_CLI', value: null });
               dispatch({ type: 'SET_PROVIDER', value: value as OnboardingState['provider'] });
             }
           }}
           options={isLocalServer()
-            ? [...providerOptions, { value: 'claude_code', label: 'Claude Code' }]
+            ? [...providerOptions, ...localCliOptions]
             : providerOptions}
         />
       </div>
 
-      {useClaudeCode && (
+      {localCli && (
         <div className="space-y-3">
-          <ClaudeCodeSignIn onSignedIn={onClaudeCodeSignedIn} />
+          <LocalCliSignIn key={localCli} provider={localCli} onSignedIn={onLocalCliSignedIn} />
           <div className="space-y-2">
             <label className="block text-sm font-medium text-[var(--color-text-primary)]">
               Embedding Provider
@@ -294,7 +297,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
                 />
               </div>
 
-              <div className="space-y-2" hidden={useClaudeCode}>
+              <div className="space-y-2" hidden={localCli !== null}>
                 <label className="block text-xs text-[var(--color-text-secondary)]">Tagging Model</label>
                 <SearchableSelect
                   value={state.taggingModel}
@@ -305,7 +308,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
                 />
               </div>
 
-              <div className="space-y-2" hidden={useClaudeCode}>
+              <div className="space-y-2" hidden={localCli !== null}>
                 <label className="block text-xs text-[var(--color-text-secondary)]">Wiki Model</label>
                 <SearchableSelect
                   value={state.wikiModel}
@@ -316,7 +319,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
                 />
               </div>
 
-              <div className="space-y-2" hidden={useClaudeCode}>
+              <div className="space-y-2" hidden={localCli !== null}>
                 <label className="block text-xs text-[var(--color-text-secondary)]">Chat Model</label>
                 <SearchableSelect
                   value={state.chatModel}
@@ -361,7 +364,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
                 />
               </div>
 
-              <div className="space-y-2" hidden={useClaudeCode}>
+              <div className="space-y-2" hidden={localCli !== null}>
                 <label className="block text-xs text-[var(--color-text-secondary)]">LLM Model (tagging, wiki, chat)</label>
                 <SearchableSelect
                   value={state.taggingModel}
@@ -376,7 +379,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
                 />
               </div>
 
-              <div className="space-y-2" hidden={useClaudeCode}>
+              <div className="space-y-2" hidden={localCli !== null}>
                 <label className="block text-xs text-[var(--color-text-secondary)]">Context Length</label>
                 <CustomSelect
                   value={state.ollamaContextLength}
@@ -489,7 +492,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
               />
             </div>
 
-            <div className="space-y-2" hidden={useClaudeCode}>
+            <div className="space-y-2" hidden={localCli !== null}>
               <label className="block text-xs text-[var(--color-text-secondary)]">LLM Model (tagging, wiki, chat)</label>
               <input
                 type="text"
@@ -500,7 +503,7 @@ export function AIProviderStep({ state, dispatch }: AIProviderStepProps) {
               />
             </div>
 
-            <div className="space-y-2" hidden={useClaudeCode}>
+            <div className="space-y-2" hidden={localCli !== null}>
               <label className="block text-xs text-[var(--color-text-secondary)]">Context Length</label>
               <CustomSelect
                 value={state.openaiCompatContextLength}
